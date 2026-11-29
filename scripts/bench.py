@@ -4,7 +4,9 @@
 1. Summary: the basic workload, repeated per allocator and count (results/bench.csv, bench.svg).
 2. Traces: every game at every count, one fresh process per allocator, one CSV row per frame
    (results/traces/<count>/<game>-<allocator>.csv), charted as one games x metrics grid per
-   count (results/bench-<count>.svg).
+   count (results/bench-<count>.svg). Each trace is repeated --trace-runs times.
+3. Comparison: percentile, box, bar, and memory charts plus a winner scorecard from those
+   traces (results/bench-*.png, see compare.py).
 """
 
 import argparse
@@ -47,12 +49,14 @@ def main() -> None:
     parser.add_argument("--fight-replay", type=Path, default=ROOT / "results" / "fight.fightrec",
                         help="traces: boss fight recorded with fight-window --record")
     parser.add_argument("--trace-dir", type=Path, default=ROOT / "results" / "traces")
+    parser.add_argument("--trace-runs", type=int, default=3,
+                        help="traces: processes per game, allocator, and count (the grid shows the first)")
     parser.add_argument("--no-summary", action="store_true", help="skip the basic-workload summary")
     parser.add_argument("--no-traces", action="store_true", help="skip the per-frame game traces")
     parser.add_argument("--no-plot", action="store_true", help="write CSVs only")
     args = parser.parse_args()
-    if args.frames <= 0:
-        parser.error("--frames must be positive")
+    if args.frames <= 0 or args.trace_runs <= 0:
+        parser.error("--frames and --trace-runs must be positive")
     if not args.no_traces and "fight" in args.games and not args.fight_replay.is_file():
         parser.error(f"no fight recording at {args.fight_replay}; record one with "
                      "fight-window --record, or drop fight from --games")
@@ -77,6 +81,13 @@ def main() -> None:
                          f"no warmup, {args.frames} frames")
                 run_plot(python, paths, args.out.with_name(f"{args.out.stem}-{label}.svg"),
                          extra=["--grid", "--title", title])
+        if python and len(args.allocators) > 1:
+            subprocess.run(
+                [python, str(ROOT / "scripts" / "compare.py"), "--trace-dir", str(args.trace_dir),
+                 "--counts", *[format_count(count) for count in sorted(args.counts)],
+                 "--out", str(args.out.with_suffix(""))],
+                check=True,
+            )
 
 
 def run_summary(args):
@@ -113,21 +124,34 @@ def run_summary(args):
 
 
 def run_traces(args, count):
+    """Trace every game and allocator --trace-runs times; return the first run's paths."""
     folder = args.trace_dir / format_count(count)
     folder.mkdir(parents=True, exist_ok=True)
     paths = []
     for game in args.games:
-        summaries, traces = {}, {}
-        for allocator in args.allocators:
-            path = folder / f"{game}-{allocator}.csv"
-            print(f"trace {game:>7} {allocator:>5} count={count}", file=sys.stderr)
-            summaries[allocator] = run_one(trace_command(game, allocator, count, args, path),
-                                           f"{game}, {allocator}, count={count}")
-            with path.open(newline="") as f:
-                traces[allocator] = list(csv.DictReader(f))
-            paths.append(path)
-        check_same_work(game, count, summaries, traces)
-        summarize_traces(game, count, summaries, traces)
+        # Drop earlier repeats so compare.py never mixes sweeps.
+        for stale in folder.glob(f"{game}-*-run*.csv"):
+            stale.unlink()
+        first = {}
+        for run in range(args.trace_runs):
+            summaries, traces = {}, {}
+            # Rotate the order so no allocator always runs first.
+            shift = run % len(args.allocators)
+            for allocator in args.allocators[shift:] + args.allocators[:shift]:
+                suffix = f"-run{run + 1}" if run else ""
+                path = folder / f"{game}-{allocator}{suffix}.csv"
+                print(f"trace {game:>7} {allocator:>5} count={count} run {run + 1}/{args.trace_runs}",
+                      file=sys.stderr)
+                summaries[allocator] = run_one(trace_command(game, allocator, count, args, path),
+                                               f"{game}, {allocator}, count={count}")
+                with path.open(newline="") as f:
+                    traces[allocator] = list(csv.DictReader(f))
+                if not run:
+                    paths.append(path)
+            check_same_work(game, count, summaries, traces)
+            if not run:
+                first = (summaries, traces)
+        summarize_traces(game, count, *first)
     return paths
 
 
