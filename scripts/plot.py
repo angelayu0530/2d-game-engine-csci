@@ -5,7 +5,6 @@ import csv
 import statistics
 import sys
 from collections import defaultdict
-from itertools import accumulate
 from pathlib import Path
 
 try:
@@ -276,12 +275,8 @@ def rolling_min(values, window):
 GRID_ROWS = [
     ("fps", "FPS\n(rolling median, higher is better)", "log"),
     ("low_fps", "lowest FPS\n(rolling min, higher is better)", "log"),
-    ("live", "live particles\n(same on every allocator)", "linear"),
-    ("churn", "allocs + frees per frame\n(same on every allocator)", "symlog"),
     ("reserved_mb", "allocator reserved (MB)", "linear"),
-    ("utilization", "storage utilization (%)\nlive ÷ reserved (heap: always 100)", "linear"),
     ("rss_mb", "process RSS (MB)\n(current, not peak)", "linear"),
-    ("faults", "minor page faults\n(cumulative from frame 0)", "linear"),
 ]
 
 
@@ -296,13 +291,6 @@ def grid_values(s, key, window):
         return rolling_min(fps(s["frame_us"]), window)
     if key == "reserved_mb":
         return [kb / 1e3 for kb in s["reserved_kb"]]
-    if key == "utilization":
-        return [
-            live * PARTICLE_BYTES / (kb * 1e3) * 100 if kb > 0 else float("nan")
-            for live, kb in zip(s["live"], s["reserved_kb"])
-        ]
-    if key == "faults":
-        return list(accumulate(s["minor_faults"]))
     return s[key]
 
 
@@ -334,10 +322,7 @@ def plot_grid(series, out: Path, title=None) -> None:
                         color=COLORS.get(s["allocator"], f"C{index}"),
                         linestyle=LINESTYLES.get(s["allocator"], "solid"),
                         linewidth=1.3, label=s["label"])
-            if scale == "symlog":
-                ax.set_yscale("symlog", linthresh=1)
-            else:
-                ax.set_yscale(scale)
+            ax.set_yscale(scale)
             ax.grid(True, alpha=0.3)
             if key in ("fps", "low_fps"):
                 ax.axhline(60, color="0.35", linewidth=0.9, linestyle=":")

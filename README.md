@@ -48,6 +48,7 @@ assets/tiny-dungeon/    Kenney's Tiny Dungeon sprite sheet (CC0) and its license
 assets/bow.png          16x16 bow (straight + 45°) in the Tiny Dungeon palette, made for this project
 results/                CSV output and plots (gitignored except this folder)
 scripts/bench.py        basic-workload summary per allocator and count, then per-frame traces of every game, charted as a games x metrics grid per count
+scripts/compare.py      percentile, box, bar, and memory charts plus a winner scorecard from the traces
 scripts/bench_fight.py  replays one recorded fight on every allocator at 1k..10M particles
 scripts/plot.py         plots bench.csv or a game summary vs. object count, or --trace CSVs vs. frame (--grid: games x metrics)
 ```
@@ -103,7 +104,9 @@ allocators at the same count.
 
 After the summary, `scripts/bench.py` runs every game at every count with
 `--trace`, one fresh process per allocator with no warmup and one trial, and
-writes `results/traces/<count>/<game>-<allocator>.csv`. Each count gets one
+writes `results/traces/<count>/<game>-<allocator>.csv`. It repeats that
+`--trace-runs` times (default 3; later runs add `-run<n>` to the name). The
+grid shows the first run. Each count gets one
 chart, `results/bench-<count>.svg` (for example `bench-10k.svg`): one column
 per game, one row per metric, one line per allocator.
 
@@ -125,18 +128,37 @@ F is `--frames` (default 600). The rows:
   than these charts. The legend gives average FPS and "1% low" FPS (the FPS
   of the slowest 1% of frames).
 - lowest FPS: rolling min, so allocation stalls show as dips.
-- live particles and allocations + frees per frame: the workload. Identical
-  for every allocator (the script checks this), so the three lines overlap.
-- allocator reserved bytes, and storage utilization (live bytes ÷ reserved).
-  Heap reserves exactly its live objects, so it is always 100%; its real
-  overhead shows in RSS.
+- allocator reserved bytes.
 - process RSS right now (not peak), read after each step.
-- minor page faults, cumulative: first touches of fresh memory, counted
-  around each step.
 
 Every trace CSV carries `created`, `retired`, and `minor_faults` for that step
 and `rss_bytes` after it; the timing excludes these reads. With 3 counts and
-600 frames the sweep takes well under a minute.
+600 frames each pass over the games takes well under a minute.
+
+### Which allocator does each game favor?
+
+`scripts/compare.py` (run by `scripts/bench.py` after the traces) reads every
+run and charts the median across runs. Frame time includes drawing in the
+games, as above.
+
+| chart | shows |
+|---|---|
+| `results/bench-percentiles-1M.png` | frame time from p50 to p99.8 at the largest count, per game |
+| `results/bench-tradeoff-1M.png`    | median frame time against median RSS at the largest count |
+| `results/bench-boxplot-1M.png`     | box and whisker of every frame time: median, middle half, p1 to p99, and the worst frame |
+| `results/bench-breakdown-1M.png`   | stacked bars: average frame time split into update and drawing |
+| `results/bench-memory-1M.png`      | peak allocator-reserved and process memory per particle |
+| `results/bench-budget.png`         | share of frames slower than 16.7 ms at the counts of 1M or more |
+| `results/bench-faults-1M.png`      | minor page faults during the game steps |
+| `results/bench-scorecard.png`      | winner for typical FPS, 1% low FPS, and median RSS at every count; a lead under 5% is a tie |
+
+Charts named with a count are drawn for every count of 1M or more.
+
+```sh
+python3 scripts/compare.py                      # redraw from existing traces
+# 5M takes much longer than the other counts
+python3 scripts/bench.py --no-summary --counts 10000 100000 1000000 5000000 --trace-runs 5
+```
 
 ```sh
 python3 scripts/bench.py --no-summary                       # traces and grids only
