@@ -9,6 +9,7 @@ use super::{
 use crate::{
     alloc::Allocator,
     canvas::Canvas,
+    particle::ParticleType,
     sprite::{Draw, SpriteSheet, Turn},
 };
 
@@ -91,12 +92,9 @@ impl Renderer {
         self.room(canvas);
         for (particle, kind) in fight.effects().iter() {
             let shade =
-                (particle.lifetime as usize * SHADES / kind.max_life() as usize).min(SHADES - 1);
-            canvas.pixel(
-                particle.pos[0],
-                particle.pos[1],
-                self.palette[kind as usize][shade],
-            );
+                (particle.lifetime() as usize * SHADES / kind.max_life() as usize).min(SHADES - 1);
+            let [x, y] = particle.pos();
+            canvas.pixel(x, y, self.palette[kind as usize][shade]);
         }
         for bolt in fight.bolts() {
             let [x, y] = bolt.pos;

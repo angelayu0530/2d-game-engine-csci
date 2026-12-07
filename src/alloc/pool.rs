@@ -1,29 +1,31 @@
 use std::{fmt, mem::size_of};
 
-use crate::{alloc::Allocator, particle::Particle};
+use crate::{
+    alloc::Allocator,
+    particle::{Particle, ParticleType},
+};
 
 const NIL: u32 = u32::MAX;
 
-union Slot {
-    particle: Particle,
+union Slot<T: Copy> {
+    object: T,
     next_free: u32,
 }
 
-const _: () = assert!(size_of::<Particle>() == 5 * size_of::<u32>());
-const _: () = assert!(size_of::<Slot>() == size_of::<Particle>());
+const _: () = assert!(size_of::<Slot<Particle>>() == size_of::<Particle>());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Handle(u32);
 
-pub struct PoolAllocator {
-    slots: Vec<Slot>,
+pub struct PoolAllocator<T: Copy = Particle> {
+    slots: Vec<Slot<T>>,
     free_head: u32,
     live: usize,
     #[cfg(debug_assertions)]
     occupied: Vec<bool>,
 }
 
-impl PoolAllocator {
+impl<T: Copy> PoolAllocator<T> {
     #[cfg(debug_assertions)]
     fn assert_live(&self, handle: Handle) {
         assert!(
@@ -37,13 +39,13 @@ impl PoolAllocator {
     }
 }
 
-impl Default for PoolAllocator {
+impl<T: ParticleType> Default for PoolAllocator<T> {
     fn default() -> Self {
         Self::with_capacity(0)
     }
 }
 
-impl fmt::Debug for PoolAllocator {
+impl<T: Copy> fmt::Debug for PoolAllocator<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PoolAllocator")
             .field("slots", &self.slots.len())
@@ -54,7 +56,8 @@ impl fmt::Debug for PoolAllocator {
     }
 }
 
-impl Allocator for PoolAllocator {
+impl<T: ParticleType> Allocator for PoolAllocator<T> {
+    type Object = T;
     type Handle = Handle;
 
     const NAME: &'static str = "pool";
@@ -73,14 +76,14 @@ impl Allocator for PoolAllocator {
         }
     }
 
-    fn create(&mut self, particle: Particle) -> Self::Handle {
+    fn create(&mut self, object: T) -> Self::Handle {
         let handle = if self.free_head == NIL {
             assert!(
                 self.slots.len() < NIL as usize,
                 "pool handle space exhausted"
             );
             let handle = self.slots.len() as u32;
-            self.slots.push(Slot { particle });
+            self.slots.push(Slot { object });
             #[cfg(debug_assertions)]
             self.occupied.push(true);
             handle
@@ -88,7 +91,7 @@ impl Allocator for PoolAllocator {
             let handle = self.free_head;
             let slot = &mut self.slots[handle as usize];
             self.free_head = unsafe { slot.next_free };
-            *slot = Slot { particle };
+            *slot = Slot { object };
             #[cfg(debug_assertions)]
             {
                 self.occupied[handle as usize] = true;
@@ -99,16 +102,16 @@ impl Allocator for PoolAllocator {
         Handle(handle)
     }
 
-    fn get(&self, handle: Self::Handle) -> &Particle {
+    fn get(&self, handle: Self::Handle) -> &T {
         #[cfg(debug_assertions)]
         self.assert_live(handle);
-        unsafe { &self.slots[handle.0 as usize].particle }
+        unsafe { &self.slots[handle.0 as usize].object }
     }
 
-    fn get_mut(&mut self, handle: Self::Handle) -> &mut Particle {
+    fn get_mut(&mut self, handle: Self::Handle) -> &mut T {
         #[cfg(debug_assertions)]
         self.assert_live(handle);
-        unsafe { &mut self.slots[handle.0 as usize].particle }
+        unsafe { &mut self.slots[handle.0 as usize].object }
     }
 
     fn retire(&mut self, handle: Self::Handle) {
@@ -135,6 +138,6 @@ impl Allocator for PoolAllocator {
     }
 
     fn reserved_bytes(&self) -> usize {
-        self.slots.capacity() * size_of::<Slot>()
+        self.slots.capacity() * size_of::<Slot<T>>()
     }
 }

@@ -794,8 +794,10 @@ pub fn run<A: Allocator>(
     outcome
 }
 
+/// `min` keeps bursts visible at small targets; a target of 0 means no effects
+/// at all, so the fight can be timed on its own.
 fn share(n: usize, divisor: usize, min: usize) -> usize {
-    (n / divisor).max(min)
+    if n == 0 { 0 } else { (n / divisor).max(min) }
 }
 
 fn clamp_to_room(pos: [f32; 2], radius: f32) -> [f32; 2] {

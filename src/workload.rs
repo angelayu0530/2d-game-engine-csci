@@ -4,7 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{alloc::Allocator, memory, particle::Particle};
+use crate::{
+    alloc::Allocator,
+    memory,
+    particle::{Particle, ParticleType},
+};
 
 pub const TRACE_HEADER: &str = "mode,allocator,count,trial,frame,phase,step_ns,live,\
                                 reserved_bytes,created,retired,minor_faults,rss_bytes";
@@ -74,17 +78,28 @@ pub struct Frame {
     pub rss_bytes: usize,
 }
 
+/// Trace `mode` of the workload on `T`: `basic` for [`Particle`], the type the
+/// games use, and `basic-<name>` for the others.
+pub fn trace_mode<T: ParticleType>() -> String {
+    if T::NAME == Particle::NAME {
+        "basic".to_owned()
+    } else {
+        format!("basic-{}", T::NAME)
+    }
+}
+
 impl Frame {
     pub fn write_csv(
         &self,
         out: &mut impl Write,
+        mode: &str,
         allocator: &str,
         count: usize,
         trial: u32,
     ) -> io::Result<()> {
         writeln!(
             out,
-            "basic,{allocator},{count},{trial},{},{},{},{},{},{},{},{},{}",
+            "{mode},{allocator},{count},{trial},{},{},{},{},{},{},{},{},{}",
             self.index,
             self.phase.label(),
             self.step.as_nanos(),
@@ -116,7 +131,7 @@ pub fn run<A: Allocator>(
 
     let start = Instant::now();
     for i in 0..cfg.count {
-        handles.push(alloc.create(Particle::seeded(i)));
+        handles.push(alloc.create(A::Object::seeded(i)));
     }
     phases.spawn = start.elapsed();
     let reserved_bytes = alloc.reserved_bytes();
@@ -211,35 +226,36 @@ fn update<A: Allocator>(alloc: &mut A, handles: &[A::Handle], dt: f32) {
 
 fn checksum<A: Allocator>(alloc: &A, handles: &[A::Handle]) -> u64 {
     handles.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &handle| {
-        let p = alloc.get(handle);
-        [
-            p.pos[0].to_bits(),
-            p.pos[1].to_bits(),
-            p.vel[0].to_bits(),
-            p.vel[1].to_bits(),
-            p.lifetime,
-        ]
-        .into_iter()
-        .fold(hash, |hash, word| {
-            (hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01B3)
-        })
+        alloc.get(handle).checksum(hash)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{WorkloadConfig, run};
-    use crate::alloc::{arena::ArenaAllocator, heap::HeapAllocator, pool::PoolAllocator};
+    use crate::{
+        alloc::{arena::ArenaAllocator, heap::HeapAllocator, pool::PoolAllocator},
+        particle::{Debris, Particle, ParticleType, Smoke, Spark},
+    };
 
-    #[test]
-    fn backends_reach_identical_final_state() {
+    fn backends_agree<T: ParticleType>() {
         let cfg = WorkloadConfig {
             count: 50_000,
             updates: 20,
             dt: 1.0 / 60.0,
         };
-        let heap = run::<HeapAllocator>(&cfg, None).checksum;
-        assert_eq!(run::<PoolAllocator>(&cfg, None).checksum, heap, "pool");
-        assert_eq!(run::<ArenaAllocator>(&cfg, None).checksum, heap, "arena");
+        let heap = run::<HeapAllocator<T>>(&cfg, None).checksum;
+        let pool = run::<PoolAllocator<T>>(&cfg, None).checksum;
+        let arena = run::<ArenaAllocator<T>>(&cfg, None).checksum;
+        assert_eq!(pool, heap, "{} pool", T::NAME);
+        assert_eq!(arena, heap, "{} arena", T::NAME);
+    }
+
+    #[test]
+    fn backends_reach_identical_final_state() {
+        backends_agree::<Spark>();
+        backends_agree::<Particle>();
+        backends_agree::<Smoke>();
+        backends_agree::<Debris>();
     }
 }

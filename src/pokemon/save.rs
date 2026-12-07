@@ -84,16 +84,18 @@ impl<A: Allocator> Pokemon<A> {
         if let Some(m) = s.pending {
             monster(&mut text, m);
         }
+        // Effects are saved as a standard particle: position, velocity, lifetime.
         text.push_str(&format!("{}\n", self.handles.len()));
         for &handle in &self.handles {
             let p = self.alloc.get(handle);
+            let ([x, y], [vx, vy]) = (p.pos(), p.vel());
             text.push_str(&format!(
                 "{} {} {} {} {}\n",
-                p.pos[0].to_bits(),
-                p.pos[1].to_bits(),
-                p.vel[0].to_bits(),
-                p.vel[1].to_bits(),
-                p.lifetime
+                x.to_bits(),
+                y.to_bits(),
+                vx.to_bits(),
+                vy.to_bits(),
+                p.lifetime()
             ));
         }
         text
@@ -216,25 +218,24 @@ impl<A: Allocator> Pokemon<A> {
         if count > 1_000_000 || game.created.checked_sub(game.retired) != Some(count as u64) {
             return Err(invalid());
         }
-        for _ in 0..count {
-            let p = Particle {
-                pos: [
-                    f32::from_bits(words.number()?),
-                    f32::from_bits(words.number()?),
-                ],
-                vel: [
-                    f32::from_bits(words.number()?),
-                    f32::from_bits(words.number()?),
-                ],
-                lifetime: words.number()?,
-            };
-            if p.pos.iter().chain(p.vel.iter()).any(|v| !v.is_finite())
-                || p.lifetime == 0
-                || p.lifetime > cfg.lifetime
+        for index in 0..count {
+            let pos = [
+                f32::from_bits(words.number()?),
+                f32::from_bits(words.number()?),
+            ];
+            let vel = [
+                f32::from_bits(words.number()?),
+                f32::from_bits(words.number()?),
+            ];
+            let lifetime = words.number()?;
+            if pos.iter().chain(vel.iter()).any(|v| !v.is_finite())
+                || lifetime == 0
+                || lifetime > cfg.lifetime
             {
                 return Err(invalid());
             }
-            game.handles.push(game.alloc.create(p));
+            let particle = A::Object::emit(pos, vel, lifetime, index as u64);
+            game.handles.push(game.alloc.create(particle));
         }
         if words.0.next().is_some() {
             return Err(invalid());

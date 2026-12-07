@@ -1,5 +1,8 @@
 use super::*;
-use crate::alloc::{arena::ArenaAllocator, heap::HeapAllocator, pool::PoolAllocator};
+use crate::{
+    alloc::{arena::ArenaAllocator, heap::HeapAllocator, pool::PoolAllocator},
+    particle::{Debris, Particle, ParticleType, Smoke, Spark},
+};
 
 #[test]
 fn walls_and_stationary_actions_do_not_trigger_encounters() {
@@ -160,6 +163,25 @@ fn all_allocators_produce_identical_gameplay_and_effects() {
         .checksum,
         heap.checksum
     );
+}
+
+#[test]
+fn every_particle_type_keeps_gameplay_and_allocators_agree() {
+    fn check<P: ParticleType>(standard: &Outcome) {
+        let heap = run::<HeapAllocator<P>>(Config::default(), 1200, None);
+        let pool = run::<PoolAllocator<P>>(Config::default(), 1200, None);
+        let arena = run::<ArenaAllocator<P>>(Config::default(), 1200, None);
+        assert_eq!(heap.game_checksum, standard.game_checksum, "{}", P::NAME);
+        assert_eq!(heap.created, standard.created, "{}", P::NAME);
+        for other in [pool, arena] {
+            assert_eq!(other.checksum, heap.checksum, "{}", P::NAME);
+            assert_eq!(other.retired, heap.retired, "{}", P::NAME);
+        }
+    }
+    let standard = run::<PoolAllocator>(Config::default(), 1200, None);
+    check::<Spark>(&standard);
+    check::<Smoke>(&standard);
+    check::<Debris>(&standard);
 }
 
 #[test]

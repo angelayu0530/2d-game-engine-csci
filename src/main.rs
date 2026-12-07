@@ -2,6 +2,7 @@ use std::{
     fs::File,
     hint::black_box,
     io::{self, BufWriter, Write},
+    mem::size_of,
     path::PathBuf,
 };
 
@@ -9,18 +10,22 @@ use clap::Parser;
 use game_engine::{
     alloc::{Allocator, Backend},
     memory::peak_rss_bytes,
-    with_allocator,
-    workload::{Frame, TRACE_HEADER, WorkloadConfig, run},
+    particle::{ParticleKind, ParticleType},
+    with_particle_allocator,
+    workload::{Frame, TRACE_HEADER, WorkloadConfig, run, trace_mode},
 };
 
-const CSV_HEADER: &str = "allocator,count,updates,trial,setup_ns,spawn_ns,update_ns,retire_ns,\
-                          reclaim_ns,total_ns,checksum,reserved_bytes,peak_rss_bytes";
+const CSV_HEADER: &str = "allocator,particle,particle_bytes,count,updates,trial,setup_ns,spawn_ns,\
+                          update_ns,retire_ns,reclaim_ns,total_ns,checksum,reserved_bytes,\
+                          peak_rss_bytes";
 
 #[derive(Debug, Parser)]
 #[command(version)]
 struct Cli {
     #[arg(long, value_enum)]
     allocator: Backend,
+    #[arg(long, value_enum, default_value_t = ParticleKind::Standard)]
+    particle_type: ParticleKind,
     #[arg(long, default_value_t = 100_000)]
     count: usize,
     #[arg(long, default_value_t = 100)]
@@ -45,7 +50,7 @@ fn main() -> io::Result<()> {
     if cfg!(debug_assertions) {
         eprintln!("warning: debug build; timings are not representative, use --release");
     }
-    with_allocator!(cli.allocator, bench(&cli))
+    with_particle_allocator!(cli.particle_type, cli.allocator, bench(&cli))
 }
 
 fn bench<A: Allocator>(cli: &Cli) -> io::Result<()> {
@@ -66,6 +71,7 @@ fn bench<A: Allocator>(cli: &Cli) -> io::Result<()> {
         Some(_) => cfg.updates as usize + 2,
         None => 0,
     });
+    let mode = trace_mode::<A::Object>();
 
     for _ in 0..cli.warmups {
         black_box(run::<A>(&cfg, None));
@@ -81,8 +87,10 @@ fn bench<A: Allocator>(cli: &Cli) -> io::Result<()> {
         };
         let p = result.phases;
         println!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             A::NAME,
+            A::Object::NAME,
+            size_of::<A::Object>(),
             cfg.count,
             cfg.updates,
             trial,
@@ -98,7 +106,7 @@ fn bench<A: Allocator>(cli: &Cli) -> io::Result<()> {
         );
         if let Some(out) = &mut trace_out {
             for frame in &trace_buf {
-                frame.write_csv(out, A::NAME, cfg.count, trial)?;
+                frame.write_csv(out, &mode, A::NAME, cfg.count, trial)?;
             }
         }
     }

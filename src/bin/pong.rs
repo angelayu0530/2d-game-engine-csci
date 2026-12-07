@@ -11,22 +11,25 @@ use game_engine::{
     alloc::{Allocator, Backend},
     canvas::Canvas,
     memory::peak_rss_bytes,
+    particle::{ParticleKind, ParticleType},
     pong::{
         self, CpuConfig, Frame, HEIGHT, Observer, Outcome, PongConfig, Replay, TRACE_HEADER,
         TraceMode, WIDTH, replay, run,
     },
-    with_allocator,
+    with_particle_allocator,
 };
 
 const CSV_HEADER: &str = "allocator,frames,trail,burst,lifetime,trial,score_left,score_right,\
                           created,retired,particle_updates,live,peak_live,checksum,\
-                          reserved_bytes,sim_ns,peak_rss_bytes";
+                          reserved_bytes,sim_ns,peak_rss_bytes,particle";
 
 #[derive(Debug, Parser)]
 #[command(about = "Run a headless Pong match through one allocator")]
 struct Cli {
     #[arg(long, value_enum)]
     allocator: Backend,
+    #[arg(long, value_enum, default_value_t = ParticleKind::Standard)]
+    particle_type: ParticleKind,
     #[arg(long, default_value_t = 3_600)]
     frames: u32,
     #[arg(long, default_value_t = 1.0 / 60.0)]
@@ -80,7 +83,7 @@ fn main() -> io::Result<()> {
         None => None,
     };
     let recorded = recorded.as_ref();
-    with_allocator!(cli.allocator, play(&cli, recorded))
+    with_particle_allocator!(cli.particle_type, cli.allocator, play(&cli, recorded))
 }
 
 fn play<A: Allocator>(cli: &Cli, recorded: Option<&Replay>) -> io::Result<()> {
@@ -144,7 +147,7 @@ fn play<A: Allocator>(cli: &Cli, recorded: Option<&Replay>) -> io::Result<()> {
             None => match_once(None),
         };
         println!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             A::NAME,
             frames,
             cfg.trail,
@@ -162,6 +165,7 @@ fn play<A: Allocator>(cli: &Cli, recorded: Option<&Replay>) -> io::Result<()> {
             result.peak_reserved_bytes,
             result.elapsed.as_nanos(),
             peak_rss_bytes(),
+            A::Object::NAME,
         );
         if let Some(out) = &mut trace_out {
             let mode = match recorded {

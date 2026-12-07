@@ -1,21 +1,24 @@
 use std::{mem::size_of, ptr::from_mut};
 
-use crate::{alloc::Allocator, particle::Particle};
+use crate::{
+    alloc::Allocator,
+    particle::{Particle, ParticleType},
+};
 
 const MIN_BLOCK_SLOTS: usize = 1024;
 
 #[derive(Debug, Default)]
-pub struct ArenaAllocator {
-    blocks: Vec<Vec<Particle>>,
+pub struct ArenaAllocator<T = Particle> {
+    blocks: Vec<Vec<T>>,
     current: usize,
     live: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Handle(*mut Particle);
+pub struct Handle(*mut ());
 
-impl ArenaAllocator {
-    fn block_with_room(&mut self) -> &mut Vec<Particle> {
+impl<T> ArenaAllocator<T> {
+    fn block_with_room(&mut self) -> &mut Vec<T> {
         while let Some(block) = self.blocks.get(self.current) {
             if block.len() < block.capacity() {
                 break;
@@ -34,7 +37,7 @@ impl ArenaAllocator {
 
     #[cfg(debug_assertions)]
     fn assert_owned(&self, handle: Handle) {
-        let ptr = handle.0.cast_const();
+        let ptr = handle.0.cast_const().cast::<T>();
         let owned = self.blocks.iter().any(|block| {
             let start = block.as_ptr();
             ptr >= start && ptr < start.wrapping_add(block.len())
@@ -47,7 +50,8 @@ impl ArenaAllocator {
     }
 }
 
-impl Allocator for ArenaAllocator {
+impl<T: ParticleType> Allocator for ArenaAllocator<T> {
+    type Object = T;
     type Handle = Handle;
 
     const NAME: &'static str = "arena";
@@ -65,25 +69,25 @@ impl Allocator for ArenaAllocator {
         }
     }
 
-    fn create(&mut self, particle: Particle) -> Self::Handle {
+    fn create(&mut self, object: T) -> Self::Handle {
         let block = self.block_with_room();
         let index = block.len();
-        block.push(particle);
-        let handle = Handle(from_mut(&mut block[index]));
+        block.push(object);
+        let handle = Handle(from_mut(&mut block[index]).cast());
         self.live += 1;
         handle
     }
 
-    fn get(&self, handle: Self::Handle) -> &Particle {
+    fn get(&self, handle: Self::Handle) -> &T {
         #[cfg(debug_assertions)]
         self.assert_owned(handle);
-        unsafe { &*handle.0 }
+        unsafe { &*handle.0.cast::<T>() }
     }
 
-    fn get_mut(&mut self, handle: Self::Handle) -> &mut Particle {
+    fn get_mut(&mut self, handle: Self::Handle) -> &mut T {
         #[cfg(debug_assertions)]
         self.assert_owned(handle);
-        unsafe { &mut *handle.0 }
+        unsafe { &mut *handle.0.cast::<T>() }
     }
 
     fn retire(&mut self, handle: Self::Handle) {
@@ -109,7 +113,7 @@ impl Allocator for ArenaAllocator {
     fn reserved_bytes(&self) -> usize {
         self.blocks
             .iter()
-            .map(|block| block.capacity() * size_of::<Particle>())
+            .map(|block| block.capacity() * size_of::<T>())
             .sum()
     }
 }
