@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 
 use crate::{
     alloc::Allocator,
-    particle::{Particle, signed_unit, splitmix64, unit},
+    particle::{ParticleType, signed_unit, splitmix64, unit},
 };
 
 /// Longest lifetime, in steps, any effect particle may have.
@@ -136,7 +136,7 @@ impl<A: Allocator> Effects<A> {
         self.gens.iter().map(|g| g.alloc.reserved_bytes()).sum()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&Particle, Kind)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&A::Object, Kind)> {
         self.gens.iter().flat_map(|g| {
             g.sparks
                 .iter()
@@ -144,8 +144,8 @@ impl<A: Allocator> Effects<A> {
         })
     }
 
-    pub fn push(&mut self, particle: Particle, kind: Kind) {
-        debug_assert!((1..=MAX_LIFE).contains(&particle.lifetime));
+    pub fn push(&mut self, particle: A::Object, kind: Kind) {
+        debug_assert!((1..=MAX_LIFE).contains(&particle.lifetime()));
         let generation = &mut self.gens[self.current];
         let handle = generation.alloc.create(particle);
         generation.sparks.push((handle, kind));
@@ -162,7 +162,7 @@ impl<A: Allocator> Effects<A> {
             for (i, &(handle, _)) in generation.sparks.iter().enumerate() {
                 let particle = generation.alloc.get_mut(handle);
                 particle.update(dt);
-                if particle.lifetime == 0 {
+                if particle.lifetime() == 0 {
                     self.dead.push(i);
                 }
             }
@@ -199,11 +199,8 @@ impl<A: Allocator> Effects<A> {
             let [a, b] = self.random();
             let angle = burst.angle + burst.spread * signed_unit(a as u32);
             let speed = slow + (fast - slow) * unit((a >> 32) as u32);
-            let particle = Particle {
-                pos: burst.origin,
-                vel: [angle.cos() * speed, angle.sin() * speed],
-                lifetime: life(b, burst.life),
-            };
+            let vel = [angle.cos() * speed, angle.sin() * speed];
+            let particle = A::Object::emit(burst.origin, vel, life(b, burst.life), b);
             self.push(particle, burst.kind);
         }
     }
@@ -214,17 +211,15 @@ impl<A: Allocator> Effects<A> {
         let [left, top, right, bottom] = area;
         for _ in 0..count {
             let [a, b] = self.random();
-            let particle = Particle {
-                pos: [
-                    left + (right - left) * unit(a as u32),
-                    top + (bottom - top) * unit((a >> 32) as u32),
-                ],
-                vel: [
-                    12.0 * signed_unit(b as u32),
-                    -10.0 - 30.0 * unit((b >> 32) as u32),
-                ],
-                lifetime: life(splitmix64(b), life_range),
-            };
+            let pos = [
+                left + (right - left) * unit(a as u32),
+                top + (bottom - top) * unit((a >> 32) as u32),
+            ];
+            let vel = [
+                12.0 * signed_unit(b as u32),
+                -10.0 - 30.0 * unit((b >> 32) as u32),
+            ];
+            let particle = A::Object::emit(pos, vel, life(splitmix64(b), life_range), b);
             self.push(particle, Kind::Ember);
         }
     }
@@ -235,28 +230,19 @@ impl<A: Allocator> Effects<A> {
             let [a, b] = self.random();
             let angle = TAU * unit(a as u32);
             let r = radius[0] + (radius[1] - radius[0]) * unit((a >> 32) as u32);
-            let particle = Particle {
-                pos: [center[0] + angle.cos() * r, center[1] + angle.sin() * r],
-                vel: [
-                    6.0 * signed_unit(b as u32),
-                    -20.0 - 40.0 * unit((b >> 32) as u32),
-                ],
-                lifetime: life(splitmix64(b), [30, 90]),
-            };
+            let pos = [center[0] + angle.cos() * r, center[1] + angle.sin() * r];
+            let vel = [
+                6.0 * signed_unit(b as u32),
+                -20.0 - 40.0 * unit((b >> 32) as u32),
+            ];
+            let particle = A::Object::emit(pos, vel, life(splitmix64(b), [30, 90]), b);
             self.push(particle, Kind::Ember);
         }
     }
 
     pub fn checksum(&self, mut hash: u64) -> u64 {
         for (particle, kind) in self.iter() {
-            for word in [
-                particle.pos[0].to_bits(),
-                particle.pos[1].to_bits(),
-                particle.vel[0].to_bits(),
-                particle.vel[1].to_bits(),
-                particle.lifetime,
-                kind as u32,
-            ] {
+            for word in particle.words().chain([kind as u32]) {
                 hash = super::mix(hash, word);
             }
         }

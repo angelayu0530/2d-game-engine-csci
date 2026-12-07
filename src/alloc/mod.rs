@@ -6,7 +6,7 @@ use std::mem::size_of;
 
 use clap::ValueEnum;
 
-use crate::particle::Particle;
+use crate::particle::ParticleType;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Backend {
@@ -30,24 +30,59 @@ macro_rules! with_allocator {
             }
         }
     };
+    ($backend:expr, $object:ty, $func:ident($($arg:expr),* $(,)?)) => {
+        match $backend {
+            $crate::alloc::Backend::Heap => {
+                $func::<$crate::alloc::heap::HeapAllocator<$object>>($($arg),*)
+            }
+            $crate::alloc::Backend::Pool => {
+                $func::<$crate::alloc::pool::PoolAllocator<$object>>($($arg),*)
+            }
+            $crate::alloc::Backend::Arena => {
+                $func::<$crate::alloc::arena::ArenaAllocator<$object>>($($arg),*)
+            }
+        }
+    };
+}
+
+/// [`with_allocator!`] for a `--particle-type` choice as well as a backend.
+#[macro_export]
+macro_rules! with_particle_allocator {
+    ($kind:expr, $backend:expr, $func:ident($($arg:expr),* $(,)?)) => {
+        match $kind {
+            $crate::particle::ParticleKind::Spark => {
+                $crate::with_allocator!($backend, $crate::particle::Spark, $func($($arg),*))
+            }
+            $crate::particle::ParticleKind::Standard => {
+                $crate::with_allocator!($backend, $crate::particle::Particle, $func($($arg),*))
+            }
+            $crate::particle::ParticleKind::Smoke => {
+                $crate::with_allocator!($backend, $crate::particle::Smoke, $func($($arg),*))
+            }
+            $crate::particle::ParticleKind::Debris => {
+                $crate::with_allocator!($backend, $crate::particle::Debris, $func($($arg),*))
+            }
+        }
+    };
 }
 
 pub trait Allocator {
+    type Object: ParticleType;
     type Handle: Copy;
 
     const NAME: &'static str;
 
     fn with_capacity(capacity: usize) -> Self;
-    fn create(&mut self, particle: Particle) -> Self::Handle;
-    fn get(&self, handle: Self::Handle) -> &Particle;
-    fn get_mut(&mut self, handle: Self::Handle) -> &mut Particle;
+    fn create(&mut self, object: Self::Object) -> Self::Handle;
+    fn get(&self, handle: Self::Handle) -> &Self::Object;
+    fn get_mut(&mut self, handle: Self::Handle) -> &mut Self::Object;
     fn retire(&mut self, handle: Self::Handle);
     fn reclaim(&mut self);
     fn live_count(&self) -> usize;
     fn reserved_bytes(&self) -> usize;
 
     fn live_bytes(&self) -> usize {
-        self.live_count() * size_of::<Particle>()
+        self.live_count() * size_of::<Self::Object>()
     }
 }
 
@@ -82,7 +117,7 @@ mod tests {
         }
     }
 
-    fn churn_keeps_values<A: Allocator>() {
+    fn churn_keeps_values<A: Allocator<Object = Particle>>() {
         let mut alloc = A::with_capacity(8);
         let mut live: Vec<(A::Handle, usize)> =
             (0..5_000).map(|i| (alloc.create(particle(i)), i)).collect();
@@ -122,7 +157,7 @@ mod tests {
         alloc.reclaim();
     }
 
-    fn reclaim_reuses_storage<A: Allocator>() {
+    fn reclaim_reuses_storage<A: Allocator<Object = Particle>>() {
         let mut alloc = A::with_capacity(0);
         let mut reserved = Vec::new();
         for _ in 0..2 {
@@ -138,7 +173,7 @@ mod tests {
 
     const MASS: usize = 1_000_000;
 
-    fn mass_create_and_retire<A: Allocator>()
+    fn mass_create_and_retire<A: Allocator<Object = Particle>>()
     where
         A::Handle: Ord + Debug,
     {

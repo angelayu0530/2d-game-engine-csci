@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     alloc::{Allocator, arena::ArenaAllocator, heap::HeapAllocator, pool::PoolAllocator},
-    particle::Particle,
+    particle::{Debris, Particle, ParticleType, Smoke, Spark},
 };
 
 fn cfg(particles: usize) -> FightConfig {
@@ -155,6 +155,26 @@ fn every_allocator_plays_the_same_fight() {
 }
 
 #[test]
+fn every_particle_type_plays_the_same_fight() {
+    fn check<P: ParticleType>(inputs: &[Input], standard: u64) {
+        let heap = run::<HeapAllocator<P>>(&cfg(3_000), inputs, None);
+        let pool = run::<PoolAllocator<P>>(&cfg(3_000), inputs, None);
+        let arena = run::<ArenaAllocator<P>>(&cfg(3_000), inputs, None);
+        assert_eq!(heap.game_checksum, standard, "{}", P::NAME);
+        for other in [pool, arena] {
+            assert_eq!(other.checksum, heap.checksum, "{}", P::NAME);
+            assert_eq!(other.created, heap.created, "{}", P::NAME);
+            assert_eq!(other.peak_live, heap.peak_live, "{}", P::NAME);
+        }
+    }
+    let inputs = scripted(1_500);
+    let standard = run::<PoolAllocator>(&cfg(3_000), &inputs, None).game_checksum;
+    check::<Spark>(&inputs, standard);
+    check::<Smoke>(&inputs, standard);
+    check::<Debris>(&inputs, standard);
+}
+
+#[test]
 fn particle_load_never_changes_gameplay() {
     let inputs = scripted(1_500);
     let light = run::<PoolAllocator>(&cfg(10), &inputs, None);
@@ -176,6 +196,16 @@ fn live_particles_never_drop_below_the_target() {
         assert!(fight.live_particles() >= target);
     }
     assert!(fight.peak_live < target * 2, "peak {}", fight.peak_live);
+}
+
+#[test]
+fn a_zero_target_fight_spawns_no_particles() {
+    let inputs = scripted(1_500);
+    let empty = run::<PoolAllocator>(&cfg(0), &inputs, None);
+    let light = run::<PoolAllocator>(&cfg(10), &inputs, None);
+    assert!(light.created > 0);
+    assert_eq!((empty.created, empty.peak_live), (0, 0));
+    assert_eq!(empty.game_checksum, light.game_checksum);
 }
 
 fn reserved_after<A: Allocator>(frames: usize) -> usize {

@@ -15,18 +15,21 @@ use game_engine::{
         run,
     },
     memory::peak_rss_bytes,
-    with_allocator,
+    particle::{ParticleKind, ParticleType},
+    with_particle_allocator,
 };
 
 const CSV_HEADER: &str = "allocator,particles,frames,trial,knight_hp,boss_hp,victories,defeats,\
                           game_checksum,created,retired,particle_updates,live,peak_live,checksum,\
-                          reserved_bytes,setup_ns,sim_ns,teardown_ns,total_ns,peak_rss_bytes";
+                          reserved_bytes,setup_ns,sim_ns,teardown_ns,total_ns,peak_rss_bytes,particle";
 
 #[derive(Debug, Parser)]
 #[command(about = "Replay a recorded boss fight through one allocator, headless or in a window")]
 struct Cli {
     #[arg(long, value_enum)]
     allocator: Backend,
+    #[arg(long, value_enum, default_value_t = ParticleKind::Standard)]
+    particle_type: ParticleKind,
     #[arg(long, help = "Fight recorded with `fight-window --record`")]
     replay: PathBuf,
     #[arg(
@@ -148,7 +151,7 @@ fn main() -> io::Result<()> {
         ));
     }
     let recorded = Replay::read(BufReader::new(File::open(&cli.replay)?))?;
-    with_allocator!(cli.allocator, bench(&cli, &recorded))
+    with_particle_allocator!(cli.particle_type, cli.allocator, bench(&cli, &recorded))
 }
 
 fn bench<A: Allocator>(cli: &Cli, recorded: &Replay) -> io::Result<()> {
@@ -232,7 +235,7 @@ fn bench<A: Allocator>(cli: &Cli, recorded: &Replay) -> io::Result<()> {
         }
         let total = result.setup + result.sim + result.teardown;
         println!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             A::NAME,
             cfg.particles,
             frames,
@@ -254,6 +257,7 @@ fn bench<A: Allocator>(cli: &Cli, recorded: &Replay) -> io::Result<()> {
             result.teardown.as_nanos(),
             total.as_nanos(),
             peak_rss_bytes(),
+            A::Object::NAME,
         );
         if let Some(out) = &mut trace_out {
             for frame in &trace_buf {

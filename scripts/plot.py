@@ -24,9 +24,13 @@ REQUIRED = ("allocator", "count", "total_ns", "peak_rss_bytes")
 TRACE_REQUIRED = ("allocator", "trial", "frame", "step_ns", "live", "reserved_bytes")
 # Per-step allocation churn and process memory; traces from older binaries lack them.
 TRACE_MEMORY = ("created", "retired", "minor_faults", "rss_bytes")
-MODES = ["basic", "cpu-vs-cpu", "human-replay", "human-live", "pokemon-auto", "pokemon-replay", "fight-replay"]
+MODES = ["basic-spark", "basic", "basic-smoke", "basic-debris", "cpu-vs-cpu", "human-replay", "human-live",
+         "pokemon-auto", "pokemon-replay", "fight-replay"]
 MODE_TITLES = {
-    "basic": "Basic workload (spawn, update, teardown)",
+    "basic-spark": "Basic workload, 8 B spark (spawn, update, teardown)",
+    "basic": "Basic workload, 20 B particle (spawn, update, teardown)",
+    "basic-smoke": "Basic workload, 48 B smoke (spawn, update, teardown)",
+    "basic-debris": "Basic workload, 128 B debris (spawn, update, teardown)",
     "pokemon-auto": "Pokemon automated expedition",
     "pokemon-replay": "Pokemon recorded player session",
     "cpu-vs-cpu": "CPU vs CPU",
@@ -35,7 +39,10 @@ MODE_TITLES = {
     "fight-replay": "Boss fight, recorded human session",
 }
 GRID_TITLES = {
-    "basic": "Basic workload",
+    "basic-spark": "Basic: 8 B spark",
+    "basic": "Basic: 20 B particle",
+    "basic-smoke": "Basic: 48 B smoke",
+    "basic-debris": "Basic: 128 B debris",
     "cpu-vs-cpu": "Pong (CPU vs CPU)",
     "human-replay": "Pong (human replay)",
     "human-live": "Pong (live window)",
@@ -44,7 +51,7 @@ GRID_TITLES = {
     "fight-replay": "Boss fight (replay)",
 }
 SMOOTH_FRAMES = 30
-# size_of::<Particle>() in src/particle.rs (pos, vel: [f32; 2], lifetime: u32).
+# size_of::<Particle>() in src/particle.rs (pos, vel: [f32; 2], lifetime: u32), the standard type.
 PARTICLE_BYTES = 20
 
 
@@ -81,9 +88,8 @@ def main() -> None:
     elif len(tables) == 1 and is_bench(tables[0][0]):
         _, rows = tables[0]
         out = args.out or ROOT / "results" / "bench.png"
-        counts, allocators, grouped = series(rows)
-        plot(counts, allocators, grouped, out)
-        print_table(counts, allocators, grouped)
+        write_bench(rows, out)
+        return
     elif len(tables) == 1 and is_game_summary(tables[0][0]):
         out = args.out or args.csv[0].with_suffix(".png")
         write_game_summary(tables[0][1], out)
@@ -93,6 +99,114 @@ def main() -> None:
     else:
         sys.exit("pass one bench.csv, one game summary CSV, or one or more trace CSVs")
     print(f"wrote {out}", file=sys.stderr)
+
+
+def write_bench(rows, out: Path) -> None:
+    """One chart per particle type (with several types, `out` gains a -<type> suffix), plus
+    bar charts comparing the types: time per phase at the largest count, and the memory one
+    more object costs."""
+    types = list(dict.fromkeys(row.get("particle", "standard") for row in rows))
+    for particle in types:
+        picked = [row for row in rows if row.get("particle", "standard") == particle]
+        target = out if len(types) == 1 else out.with_name(f"{out.stem}-{particle}{out.suffix}")
+        counts, allocators, grouped = series(picked)
+        size = picked[0].get("particle_bytes", PARTICLE_BYTES)
+        plot(counts, allocators, grouped, target, title=f"{particle} particle ({size} B)")
+        print(f"{particle} ({size} B)")
+        print_table(counts, allocators, grouped)
+        print(f"wrote {target}", file=sys.stderr)
+    counts, allocators, _ = series(rows)
+    target = out.with_name(f"{out.stem}-phases-{format_count(counts[-1])}{out.suffix}")
+    plot_phases(rows, counts[-1], allocators, target)
+    print(f"wrote {target}", file=sys.stderr)
+    if len(counts) >= 2:
+        target = out.with_name(f"{out.stem}-object-bytes{out.suffix}")
+        plot_object_bytes(rows, counts[0], counts[-1], allocators, target)
+        print(f"wrote {target}", file=sys.stderr)
+
+
+# (label, summary columns summed per row)
+PHASES = [
+    ("spawn: allocate every object", ("spawn_ns",)),
+    ("update: every object, every pass", ("update_ns",)),
+    ("teardown: free every object", ("retire_ns", "reclaim_ns")),
+]
+
+
+def particle_types(rows):
+    """[(name, bytes)], smallest first."""
+    found = {row.get("particle", "standard"): int(row.get("particle_bytes", PARTICLE_BYTES)) for row in rows}
+    return sorted(found.items(), key=lambda item: item[1])
+
+
+def grouped_bars(ax, types, allocators, value, fmt):
+    """One group of bars per particle type, one bar per allocator, each labelled with its value."""
+    width = 0.8 / len(allocators)
+    for index, allocator in enumerate(allocators):
+        for x, (particle, _) in enumerate(types):
+            height = value(particle, allocator)
+            if height is None:
+                continue
+            at = x + (index - (len(allocators) - 1) / 2) * width
+            ax.bar(at, height, width * 0.9, facecolor=COLORS.get(allocator, f"C{index}"), edgecolor="white",
+                   label=allocator if x == 0 else None)
+            ax.annotate(fmt(height), (at, height), xytext=(0, 2), textcoords="offset points", ha="center",
+                        fontsize=7.5)
+    ax.set_xticks(range(len(types)), [f"{name}\n{size} B" for name, size in types])
+    ax.grid(True, axis="y", alpha=0.3)
+    ax.set_axisbelow(True)
+
+
+def plot_phases(rows, count, allocators, out: Path) -> None:
+    types = particle_types(rows)
+    fig, axes = plt.subplots(1, len(PHASES), figsize=(13.333, 4.8), layout="constrained")
+    fig.suptitle(f"Where Does Each Allocator Spend Its Time? ({format_count(count)} objects)",
+                 fontfamily="serif", fontsize=20)
+    for ax, (label, fields) in zip(axes, PHASES):
+        def value(particle, allocator):
+            group = [row for row in rows if row.get("particle", "standard") == particle
+                     and row["allocator"] == allocator and int(row["count"]) == count]
+            if not group:
+                return None
+            return statistics.median(sum(int(row[f]) for f in fields) for row in group) / 1e6
+
+        grouped_bars(ax, types, allocators, value, lambda ms: f"{ms:.1f}" if ms >= 1 else f"{ms:.2f}")
+        ax.set_title(label, fontsize=11)
+        ax.set_ylabel("median time per trial (ms)")
+    axes[0].legend(fontsize=9)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+
+
+def plot_object_bytes(rows, low, high, allocators, out: Path) -> None:
+    """Process memory one more object costs: the growth of median peak RSS from `low` to `high`
+    objects, so the fixed cost of the process cancels out."""
+    types = particle_types(rows)
+
+    def rss(particle, allocator, count):
+        group = [int(row["peak_rss_bytes"]) for row in rows if row.get("particle", "standard") == particle
+                 and row["allocator"] == allocator and int(row["count"]) == count]
+        return statistics.median(group) if group else None
+
+    def value(particle, allocator):
+        top, bottom = rss(particle, allocator, high), rss(particle, allocator, low)
+        return None if top is None or bottom is None else (top - bottom) / (high - low)
+
+    fig, ax = plt.subplots(figsize=(9.2, 4.8), layout="constrained")
+    fig.suptitle("How Much Memory Does One More Object Cost?", fontfamily="serif", fontsize=20)
+    ax.set_title(f"(peak RSS at {format_count(high)} − at {format_count(low)}) / {high - low:,} objects. "
+                 "Includes the handle array: 8 B per object for heap and arena, 4 B for pool.",
+                 fontsize=9, color="0.3")
+    grouped_bars(ax, types, allocators, value, lambda b: f"{b:.0f}")
+    for x, (_, size) in enumerate(types):
+        ax.hlines(size, x - 0.45, x + 0.45, color="0.2", linestyle=":", linewidth=1.4,
+                  label="object size" if x == 0 else None)
+    ax.set_ylabel("bytes per object (lower is better)")
+    ax.legend(fontsize=9)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
 
 
 def load_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
@@ -213,7 +327,7 @@ def trace_series(paths, tables):
         reference = next(iter(trials.values()))
         xs = sorted(reference)
         def state(row):
-            if mode == "basic":
+            if mode.startswith("basic"):
                 score = ()
             elif mode.startswith("pokemon-"):
                 score = (int(row["wins"]), int(row["catches"]))
@@ -347,7 +461,7 @@ def plot_grid(series, out: Path, title=None) -> None:
                       fontsize=10)
         unit = "turn" if mode.startswith("pokemon-") else "frame"
         axes[-1][col].set_xlabel(
-            "frame (0 = spawn, last = teardown)" if mode == "basic" else unit
+            "frame (0 = spawn, last = teardown)" if mode.startswith("basic") else unit
         )
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=110)
@@ -405,7 +519,7 @@ def plot_trace(series, out: Path, presentation=False, by_allocator=False) -> Non
             if cur != prev
         ]
         final = reference["score"][-1]
-        if mode == "basic":
+        if mode.startswith("basic"):
             summary = f"{len(reference['frames'])} frames"
         elif mode.startswith("pokemon-"):
             summary = f"{len(reference['frames'])} turns, {final[0]} wins, {final[1]} catches"

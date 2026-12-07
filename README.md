@@ -19,8 +19,8 @@ fixed-size particles, and at what peak-memory cost?
 Cargo.toml              package manifest; release profile used for all measurements
 src/lib.rs              allocators, workload, and peak RSS
 src/main.rs             benchmark CLI: one allocator per process, CSV rows on stdout
-src/particle.rs         fixed-size Particle (pos, vel, lifetime), deterministic spawn, update
-src/alloc/mod.rs        Allocator trait, Backend (CLI --allocator) and with_allocator! dispatch
+src/particle.rs         fixed-size Particle (pos, vel, lifetime) used by every game, plus Spark, Smoke, and Debris for the basic workload; ParticleType trait
+src/alloc/mod.rs        Allocator<T> trait (T defaults to Particle), Backend (CLI --allocator) and with_allocator! dispatch
 src/alloc/heap.rs       baseline: one allocation per object, freed individually
 src/alloc/pool.rs       fixed-size pool: preallocated slots + free list
 src/alloc/arena.rs      linear arena: bump cursor through blocks, reclaim all at once
@@ -91,28 +91,81 @@ cargo build --release
 cargo test
 
 cargo run --release -- --allocator pool --count 1000000 --trials 10
+cargo run --release -- --allocator pool --particle-type debris --count 1000000
 cargo run --release -- --help
 
-python3 scripts/bench.py --runs 5 --counts 10000 100000 1000000
+python3 scripts/bench.py --runs 5 --counts 0 10000 100000 1000000
 ```
 
 Peak RSS is a per-process high-water mark, so each allocator runs in its own
 process. `scripts/bench.py` fails if final-state checksums differ between
-allocators at the same count.
+allocators at the same count and particle type.
+
+### Particle types
+
+The allocators are generic over the object they store, so the basic workload
+and every game (`game-engine`, `pong`, `pokemon`, and `fight`) can run on
+objects of different size and update cost: `--particle-type`, and
+`scripts/bench.py --particle-types`, default all four. The windowed binaries
+(`play`, `pokemon-window`, `fight-window`) always use `standard`.
+
+A game emits the same effects for every type: the same position, velocity,
+and lifetime, with the type's other fields filled in from a seed. What
+happens after that is the type's own update, so gameplay is identical across
+types (`game_checksum`, scores, and particle counts match) while the particle
+state and checksums differ. A Pokémon save stores effects as standard
+particles, so a save or recording made with another type restores only their
+position, velocity, and lifetime. `pokemon --replay` checks the recording's
+gameplay with the standard particle first; with another type, only the
+gameplay can match the recording.
+
+| type       | size  | fields and update                                                                                    |
+|------------|-------|------------------------------------------------------------------------------------------------------|
+| `spark`    | 8 B   | `u16` fixed-point position that wraps the world, `i8` velocity per step; integer-only, ignores `dt`  |
+| `standard` | 20 B  | `Particle`: `f32` position and velocity, gravity                                                      |
+| `smoke`    | 48 B  | adds radius, growth, rotation, spin, drag, RGBA, age; drag, buoyancy, growth, spin, and alpha fade     |
+| `debris`   | 128 B | adds angle, spin, restitution, bounce count, an 11-point trail ring; bounces off y = 0, writes one trail slot per update |
+
+The summary writes every type into `results/bench.csv` (columns `particle` and
+`particle_bytes`) and draws one chart per type, `results/bench-<type>.svg`,
+plus two bar charts that compare the types:
+
+- `results/bench-phases-<count>.svg`: median spawn (allocate), update, and
+  teardown (free) time per type and allocator at the largest count.
+- `results/bench-object-bytes.svg`: process memory one more object costs,
+  (peak RSS at the largest count − at the smallest) / the difference in
+  objects, next to the object's own size. It includes the handle array (8 B
+  per object for heap and arena, 4 B for pool).
+
+The traces run every game once per type. Trace files and modes of the standard
+type keep their names (`pong-heap.csv`); other types add the type
+(`pong-smoke-heap.csv`, `basic-smoke-heap.csv`).
+
+### Zero particles: the scenario alone
+
+Count `0` (in the default `--counts`) traces Pong, Pokémon, and the boss fight
+with no particles at all, for every particle type: trail and burst are 0, and
+a fight target of 0 also drops the minimum burst sizes. What is left is
+gameplay and drawing, the baseline the other counts add particle cost to.
+Allocators reserve nothing, so they should tie. The basic workload has no
+scenario and skips count 0. Its grids are `results/bench-0[-<type>].svg`, and
+the scorecard gets a `0 particles` column.
 
 ### Per-frame comparison across games
 
-After the summary, `scripts/bench.py` runs every game at every count with
-`--trace`, one fresh process per allocator with no warmup and one trial, and
-writes `results/traces/<count>/<game>-<allocator>.csv`. It repeats that
-`--trace-runs` times (default 3; later runs add `-run<n>` to the name). The
-grid shows the first run. Each count gets one
-chart, `results/bench-<count>.svg` (for example `bench-10k.svg`): one column
-per game, one row per metric, one line per allocator.
+After the summary, `scripts/bench.py` runs every game and particle type at
+every count with `--trace`, one fresh process per allocator with no warmup and
+one trial, and writes `results/traces/<count>/<game>[-<type>]-<allocator>.csv`.
+It repeats that `--trace-runs` times (default 3; later runs add `-run<n>` to
+the name). The grid shows the first run. Each count and type gets one chart,
+`results/bench-<count>.svg` for the standard particle and
+`results/bench-<count>-<type>.svg` for the others (for example
+`bench-10k-smoke.svg`): one column per game, one row per metric, one line per
+allocator.
 
 | column    | workload at count N                                                                          |
 |-----------|----------------------------------------------------------------------------------------------|
-| `basic`   | `game-engine --count N --updates F`: frame 0 spawns N, frames 1..F update, the last tears down |
+| `basic`   | `game-engine --count N --updates F`: frame 0 spawns N, frames 1..F update, the last tears down; once per particle type, skipped at N = 0 |
 | `pong`    | CPU vs CPU, `--trail N/45 --burst N/90 --lifetime 45` (steady population about N)            |
 | `pokemon` | automated, `--trail 2N/135 --burst N/135 --lifetime 45` (bursts on nearly every turn)        |
 | `fight`   | `--replay results/fight.fightrec --particles N` (the first F steps)                           |
@@ -139,7 +192,8 @@ and `rss_bytes` after it; the timing excludes these reads. With 3 counts and
 
 `scripts/compare.py` (run by `scripts/bench.py` after the traces) reads every
 run and charts the median across runs. Frame time includes drawing in the
-games, as above.
+games, as above. The scorecard and the types chart cover every particle type;
+the other charts use the standard particle.
 
 | chart | shows |
 |---|---|
@@ -150,7 +204,9 @@ games, as above.
 | `results/bench-memory-1M.png`      | peak allocator-reserved and process memory per particle |
 | `results/bench-budget.png`         | share of frames slower than 16.7 ms at the counts of 1M or more |
 | `results/bench-faults-1M.png`      | minor page faults during the game steps |
-| `results/bench-scorecard.png`      | winner for typical FPS, 1% low FPS, and median RSS at every count; a lead under 5% is a tie |
+| `results/bench-scorecard.png`      | winner for typical FPS, 1% low FPS, and median RSS per game and particle type at every count; a lead under 5% is a tie |
+| `results/bench-overhead.png`       | stacked bars: share of the average game frame spent on particles, against the same game at count 0 |
+| `results/bench-types-1M.png`       | grouped bars: typical FPS and median RSS per game, particle type, and allocator |
 
 Charts named with a count are drawn for every count of 1M or more.
 
@@ -261,7 +317,7 @@ the boss or a bolt costs a heart, then a second of invulnerability.
 Particles are effects only. Every step the room is topped back up to the
 target with embers (a quarter as an aura around the boss), and gameplay events
 add bursts on top, sized as a share of the target with a floor so small
-targets still show them: a shot throws N/200, each arrow and bolt trails N/5000
+targets still show them (a target of 0 spawns no particles at all): a shot throws N/200, each arrow and bolt trails N/5000
 per step, a hit N/50, a heal N/50, the boss's death N/2, and holding F throws N/40
 per step. Live particles therefore never drop below N, and play pushes them
 higher; half a second of spraying peaks around 1.5N. `peak_live` reports the

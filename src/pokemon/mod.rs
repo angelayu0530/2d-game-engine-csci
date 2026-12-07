@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crate::{
     alloc::Allocator,
     memory,
-    particle::{Particle, splitmix64},
+    particle::{ParticleType, splitmix64},
 };
 
 pub const MAP: [&str; 8] = [
@@ -321,7 +321,7 @@ impl<A: Allocator> Pokemon<A> {
     pub fn state(&self) -> &State {
         &self.state
     }
-    pub fn particles(&self) -> impl Iterator<Item = &Particle> {
+    pub fn particles(&self) -> impl Iterator<Item = &A::Object> {
         self.handles.iter().map(|&handle| self.alloc.get(handle))
     }
     pub fn live_particles(&self) -> usize {
@@ -405,14 +405,7 @@ impl<A: Allocator> Pokemon<A> {
             return hash;
         }
         for &handle in &self.handles {
-            let p = self.alloc.get(handle);
-            for v in [
-                p.pos[0].to_bits(),
-                p.pos[1].to_bits(),
-                p.vel[0].to_bits(),
-                p.vel[1].to_bits(),
-                p.lifetime,
-            ] {
+            for v in self.alloc.get(handle).words() {
                 mix(u64::from(v));
             }
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which allocator does each game favor? Eight charts from bench.py's trace CSVs.
+"""Which allocator does each game favor? Ten charts from bench.py's trace CSVs.
 
 1. <stem>-percentiles-<count>.png  frame time at each percentile (how bad slow frames get)
 2. <stem>-tradeoff-<count>.png     typical frame time against median RSS
@@ -8,10 +8,15 @@
 5. <stem>-memory-<count>.png       dumbbells: allocator-reserved and process memory per particle
 6. <stem>-budget.png               bars: share of frames that miss 60 fps
 7. <stem>-faults-<count>.png       lollipops: page faults during the game steps
-8. <stem>-scorecard.png            winning allocator per game, metric, and particle count
+8. <stem>-scorecard.png            winning allocator per game, particle type, metric, and count
+9. <stem>-overhead.png             stacked bars: share of each game frame spent on particles, against
+                                   the same game with none (needs count 0)
+10. <stem>-types-<count>.png       grouped bars: typical FPS and RSS per game, particle type, and allocator
 
-Each file in <trace-dir>/<count>/ named <game>-<allocator>[-run<n>].csv is one run.
-Metrics are computed per run; charts show the median across runs.
+Charts 1 to 7 and 9 use the standard 20 B particle; 8 and 10 cover every particle type.
+Each file in <trace-dir>/<count>/ named <game>[-<type>]-<allocator>[-run<n>].csv is one run
+(no type suffix for the standard particle). Metrics are computed per run; charts show the
+median across runs.
 """
 
 import argparse
@@ -21,16 +26,32 @@ import statistics
 import sys
 from pathlib import Path
 
-from plot import ALLOCATORS, COLORS, GRID_TITLES, LINESTYLES, MARKERS, MODES, PARTICLE_BYTES, ROOT, load_rows, plt
+from plot import ALLOCATORS, COLORS, GRID_TITLES, LINESTYLES, MARKERS, PARTICLE_BYTES, ROOT, load_rows, plt
 
 from matplotlib.colors import to_rgba
 from matplotlib.patches import Patch, Rectangle
 
-DEFAULT_COUNTS = ["10k", "100k", "1M", "5M"]
+DEFAULT_COUNTS = ["0", "10k", "100k", "1M", "5M"]
 FRAME_BUDGET_MS = 1000 / 60
 BOX_ALPHA = 0.3
-GAMES = ["basic", "pong", "pokemon", "fight"]
-TITLES = dict(zip(GAMES, (GRID_TITLES[m] for m in ("basic", "cpu-vs-cpu", "pokemon-auto", "fight-replay"))))
+# Every particle type, smallest first, with its size in bytes.
+PARTICLE_TYPES = {"spark": 8, "standard": PARTICLE_BYTES, "smoke": 48, "debris": 128}
+BASE_GAMES = ["basic", "pong", "pokemon", "fight"]
+BASE_TITLES = {"basic": "Basic workload", "pong": GRID_TITLES["cpu-vs-cpu"],
+               "pokemon": GRID_TITLES["pokemon-auto"], "fight": GRID_TITLES["fight-replay"]}
+SHORT_TITLES = {"basic": "Basic", "pong": "Pong", "pokemon": "Pokémon", "fight": "Boss fight"}
+
+
+def game_name(base, particle):
+    return base if particle == "standard" else f"{base}-{particle}"
+
+
+GAMES = [game_name(base, particle) for base in BASE_GAMES for particle in PARTICLE_TYPES]
+SPLIT = {game_name(base, particle): (base, particle) for base in BASE_GAMES for particle in PARTICLE_TYPES}
+TITLES = {game: BASE_TITLES[base] if particle == "standard" else f"{BASE_TITLES[base]}, {particle}"
+          for game, (base, particle) in SPLIT.items()}
+ROW_TITLES = {game: f"{SHORT_TITLES[base]}, {particle} ({PARTICLE_TYPES[particle]} B)"
+              for game, (base, particle) in SPLIT.items()}
 RUN_NAME = re.compile(rf"({'|'.join(GAMES)})-({'|'.join(ALLOCATORS)})(-run\d+)?\.csv")
 # Percentiles drawn, evenly spaced by -log10(share of slower frames) so the tail gets room.
 PERCENTILES = [50 + i for i in range(41)] + [91, 92, 93, 94, 95, 96, 97, 98, 98.5, 99, 99.3, 99.5, 99.7, 99.8]
@@ -71,17 +92,26 @@ def main() -> None:
         return outputs[-1]
 
     for count in detail:
-        plot_percentiles(data[count], count, target(f"percentiles-{count}"))
-        plot_tradeoff(data[count], count, target(f"tradeoff-{count}"))
-        plot_boxes(data[count], count, target(f"boxplot-{count}"))
-        plot_breakdown(data[count], count, target(f"breakdown-{count}"))
-        plot_memory(data[count], count, target(f"memory-{count}"))
-        plot_faults(data[count], count, target(f"faults-{count}"))
-    plot_budget({count: data[count] for count in detail}, target("budget"))
+        found = standard(data[count])
+        plot_percentiles(found, count, target(f"percentiles-{count}"))
+        plot_tradeoff(found, count, target(f"tradeoff-{count}"))
+        plot_boxes(found, count, target(f"boxplot-{count}"))
+        plot_breakdown(found, count, target(f"breakdown-{count}"))
+        plot_memory(found, count, target(f"memory-{count}"))
+        plot_faults(found, count, target(f"faults-{count}"))
+        plot_types(data[count], count, target(f"types-{count}"))
+    plot_budget({count: standard(data[count]) for count in detail}, target("budget"))
     plot_scorecard(data, target("scorecard"))
+    if "0" in data and len(data) > 1:
+        plot_overhead({count: standard(found) for count, found in data.items()}, target("overhead"))
     print_scorecard(data)
     for out in outputs:
         print(f"wrote {out}", file=sys.stderr)
+
+
+def standard(games):
+    """Only the games run with the standard particle."""
+    return {game: found for game, found in games.items() if game in BASE_GAMES}
 
 
 def load_count(folder: Path):
@@ -111,8 +141,9 @@ def run_metrics(rows):
         "update_ms": statistics.fmean(int(r["step_ns"]) for r in rows) / 1e6,
         "draw_ms": statistics.fmean(int(r.get("draw_ns") or 0) for r in rows) / 1e6,
         "over_budget": 100 * sum(ms > FRAME_BUDGET_MS for ms in frame_ms) / len(frame_ms),
-        "reserved_per_particle": max(int(r["reserved_bytes"]) for r in rows) / peak_live,
-        "rss_per_particle": max(int(r["rss_bytes"]) for r in rows) / peak_live,
+        # Undefined with no particles: count 0 times the scenario alone.
+        "reserved_per_particle": max(int(r["reserved_bytes"]) for r in rows) / peak_live if peak_live else math.nan,
+        "rss_per_particle": max(int(r["rss_bytes"]) for r in rows) / peak_live if peak_live else math.nan,
         "faults": sum(int(r["minor_faults"]) for r in rows),
         "frames_ms": frame_ms,
         "percentiles": [cuts[round(p * 10) - 1] for p in PERCENTILES],
@@ -145,7 +176,8 @@ def legend_handles():
 
 
 def panels(games, title, subtitle, handles=None):
-    fig, axes = plt.subplots(1, len(games), figsize=(13.333, 5.6), squeeze=False, layout="constrained")
+    fig, axes = plt.subplots(1, len(games), figsize=(max(13.333, 2.4 * len(games)), 5.6), squeeze=False,
+                             layout="constrained")
     fig.suptitle(f"{title}\n" + "\n" * subtitle.count("\n"), fontsize=24, **SERIF)
     fig.text(0.5, 0.905, subtitle, ha="center", va="top", fontsize=11.5, color="0.3")
     fig.legend(handles=handles or legend_handles(), loc="outside lower center", ncols=len(handles or ALLOCATORS),
@@ -316,13 +348,89 @@ def plot_memory(games, count, out: Path) -> None:
     save(fig, out)
 
 
+def plot_overhead(data, out: Path) -> None:
+    """Average frame at each count split into the scenario alone (the same game and allocator
+    at count 0) and what the particles add on top."""
+    games = [g for g in GAMES if g in data["0"]]
+    counts = [c for c in data if c != "0"]
+    handles = [Patch(label=a, **bar_style(a)) for a in ALLOCATORS]
+    handles += [Patch(facecolor=to_rgba("0.35", BOX_ALPHA), edgecolor="0.35", hatch="///",
+                      label="scenario alone (0 particles)"),
+                Patch(facecolor="0.35", edgecolor="0.35", label="particles")]
+    fig, axes = panels(games, "How Much of Each Frame Is Particles?",
+                       f"Average frame (update + drawing), {run_note(data.values()).replace('median of', 'mean of')}, "
+                       "against the same game with no particles. The number on each bar is the whole frame in ms.",
+                       handles)
+    width = 0.8 / len(ALLOCATORS)
+
+    def frame_ms(runs):
+        return statistics.median(r["update_ms"] + r["draw_ms"] for r in runs)
+
+    for ax, game in zip(axes, games):
+        for x, count in enumerate(counts):
+            for index, (allocator, runs) in enumerate(data[count].get(game, {}).items()):
+                total = frame_ms(runs)
+                scenario = min(frame_ms(data["0"][game][allocator]), total)
+                share = 100 * scenario / total
+                at = x + (index - (len(ALLOCATORS) - 1) / 2) * width
+                ax.bar(at, share, width * 0.9, hatch="///", **bar_style(allocator, BOX_ALPHA))
+                ax.bar(at, 100 - share, width * 0.9, bottom=share, color=COLORS[allocator])
+                label = f"{total:.1f}" if total >= 1 else f"{total:.2f}"
+                ax.annotate(label, (at, 100), xytext=(0, 3), textcoords="offset points", ha="center",
+                            fontsize=8, rotation=90, va="bottom")
+        ax.set_title(TITLES[game], fontsize=13)
+        ax.set_xticks(range(len(counts)), [f"{c} particles" for c in counts], fontsize=10)
+        ax.set_ylim(0, 122)
+        ax.set_yticks(range(0, 101, 25))
+        ax.grid(True, axis="y", alpha=0.3)
+        ax.set_axisbelow(True)
+    axes[0].set_ylabel("share of the average frame (%)")
+    save(fig, out)
+
+
+def plot_types(found, count, out: Path) -> None:
+    """Typical FPS and median RSS for every game and particle type, side by side."""
+    bases = [b for b in BASE_GAMES if any(SPLIT[g][0] == b for g in found)]
+    rows = [("fps", "typical FPS (higher is better)", "{:,.0f}"),
+            ("rss_mb", "median RSS, MB (lower is better)", "{:,.0f}")]
+    fig, axes = plt.subplots(len(rows), len(bases), figsize=(max(13.333, 3.6 * len(bases)), 8.4),
+                             squeeze=False, layout="constrained")
+    fig.suptitle("How Does the Particle Type Change Each Game?\n", fontsize=24, **SERIF)
+    fig.text(0.5, 0.93, f"{count} target particles, {run_note([found])}. One group per particle type, "
+             "one bar per allocator. Each panel has its own scale.", ha="center", va="top", fontsize=11.5,
+             color="0.3")
+    fig.legend(handles=[Patch(label=a, **bar_style(a, 0.85)) for a in ALLOCATORS], loc="outside lower center",
+               ncols=len(ALLOCATORS), fontsize=11, frameon=False, handlelength=3.2)
+    width = 0.8 / len(ALLOCATORS)
+    for col, base in enumerate(bases):
+        types = [p for p in PARTICLE_TYPES if game_name(base, p) in found]
+        for row, (key, label, fmt) in enumerate(rows):
+            ax = axes[row][col]
+            for x, particle in enumerate(types):
+                for index, (allocator, runs) in enumerate(found[game_name(base, particle)].items()):
+                    value = median_of(runs, key)
+                    at = x + (index - (len(ALLOCATORS) - 1) / 2) * width
+                    ax.bar(at, value, width * 0.9, **bar_style(allocator, 0.85))
+                    ax.annotate(fmt.format(value), (at, value), xytext=(0, 2), textcoords="offset points",
+                                ha="center", fontsize=7, rotation=90, va="bottom")
+            ax.set_xticks(range(len(types)), [f"{p}\n{PARTICLE_TYPES[p]} B" for p in types], fontsize=9)
+            ax.set_ylim(0, ax.get_ylim()[1] * 1.18)
+            ax.grid(True, axis="y", alpha=0.3)
+            ax.set_axisbelow(True)
+            if row == 0:
+                ax.set_title(BASE_TITLES[base], fontsize=13)
+            if col == 0:
+                ax.set_ylabel(label)
+    save(fig, out)
+
+
 def plot_budget(data, out: Path) -> None:
-    fig, axes = plt.subplots(len(data), 1, figsize=(13.333, 3.1 * len(data) + 1.6), squeeze=False, sharex=True,
-                             layout="constrained")
+    games = [g for g in GAMES if any(g in found for found in data.values())]
+    fig, axes = plt.subplots(len(data), 1, figsize=(max(13.333, 2.2 * len(games)), 3.1 * len(data) + 1.6),
+                             squeeze=False, sharex=True, layout="constrained")
     fig.suptitle("How Often Does Each Game Miss 60 FPS?\n", fontsize=24, **SERIF)
     fig.text(0.5, 1 - 0.62 / fig.get_figheight(), f"Share of frames slower than 16.7 ms, {run_note(data.values())}. "
              "Lower is better.", ha="center", va="top", fontsize=11.5, color="0.3")
-    games = [g for g in GAMES if any(g in found for found in data.values())]
     width = 0.26
     for ax, (count, found) in zip(axes[:, 0], data.items()):
         for x, game in enumerate(games):
@@ -382,11 +490,12 @@ def plot_scorecard(data, out: Path) -> None:
     if any(len(allocators) < 2 for games in data.values() for allocators in games.values()):
         sys.exit("the scorecard needs at least two allocators per game")
     games = [g for g in GAMES if any(g in found for found in data.values())]
+    height = 2.6 + 0.42 * len(games)
     # Four counts need a wider figure to keep the cell text apart.
-    fig, axes = plt.subplots(1, len(data), figsize=(max(13.333, 4.2 * len(data)), 6.2), squeeze=False)
-    fig.subplots_adjust(left=0.155, right=0.985, top=0.73, bottom=0.13, wspace=0.06)
+    fig, axes = plt.subplots(1, len(data), figsize=(max(13.333, 4.2 * len(data)), height), squeeze=False)
+    fig.subplots_adjust(left=0.2, right=0.985, top=1 - 1.75 / height, bottom=0.8 / height, wspace=0.06)
     fig.suptitle("Which Allocator Does Each Game Favor?", fontsize=24, **SERIF)
-    fig.text(0.5, 0.875, f"Winner by metric, {run_note(data.values())}. The percentage is the lead over the "
+    fig.text(0.5, 1 - 0.85 / height, f"Winner by metric, {run_note(data.values())}. The percentage is the lead over the "
              f"runner-up; under {TIE_MARGIN:.0%} counts as a tie.", ha="center", fontsize=11.5, color="0.3")
     for col, (ax, (count, found)) in enumerate(zip(axes[0], data.items())):
         for row, game in enumerate(games):
@@ -398,28 +507,29 @@ def plot_scorecard(data, out: Path) -> None:
                                        edgecolor="white", linewidth=3))
                 text = f"{won}\n+{lead:.0%}" if won and higher else f"{won}\n{lead:.0%} less" if won else "tie"
                 ink = "white" if won in ("pool", "arena") else "0.1"
-                ax.text(x + 0.5, row + 0.5, text, ha="center", va="center", fontsize=10.5, color=ink,
+                ax.text(x + 0.5, row + 0.5, text, ha="center", va="center", fontsize=9.5, color=ink,
                         fontweight="bold" if won else "normal")
         ax.set_xlim(0, len(METRICS))
         ax.set_ylim(len(games), 0)
         ax.set_title(f"{count} particles", fontsize=13, pad=34)
         ax.xaxis.tick_top()
         ax.set_xticks([i + 0.5 for i in range(len(METRICS))], [m[1] for m in METRICS], fontsize=9)
-        ax.set_yticks([i + 0.5 for i in range(len(games))], [TITLES[g] for g in games] if col == 0 else [""] * len(games),
-                      fontsize=11)
+        ax.set_yticks([i + 0.5 for i in range(len(games))],
+                      [ROW_TITLES[g] for g in games] if col == 0 else [""] * len(games), fontsize=10)
         ax.tick_params(length=0)
         ax.spines[:].set_visible(False)
     handles = [Patch(facecolor=COLORS[a], label=a) for a in ALLOCATORS] + [Patch(facecolor=TIE_COLOR, label="tie")]
-    fig.legend(handles=handles, loc="lower center", ncols=4, fontsize=11, frameon=False, bbox_to_anchor=(0.5, 0.025))
+    fig.legend(handles=handles, loc="lower center", ncols=4, fontsize=11, frameon=False,
+               bbox_to_anchor=(0.5, 0.15 / height))
     save(fig, out)
 
 
 def print_scorecard(data) -> None:
-    print(f"{'count':<6} {'game':<8} {'allocator':<9} {'typical fps':>11} {'1% low fps':>11} {'median RSS MB':>14}")
+    print(f"{'count':<6} {'game':<14} {'allocator':<9} {'typical fps':>11} {'1% low fps':>11} {'median RSS MB':>14}")
     for count, games in data.items():
         for game, allocators in games.items():
             for allocator, runs in allocators.items():
-                print(f"{count:<6} {game:<8} {allocator:<9} {median_of(runs, 'fps'):>11.0f} "
+                print(f"{count:<6} {game:<14} {allocator:<9} {median_of(runs, 'fps'):>11.0f} "
                       f"{median_of(runs, 'low_fps'):>11.0f} {median_of(runs, 'rss_mb'):>14.1f}")
 
 

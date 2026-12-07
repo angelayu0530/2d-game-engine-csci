@@ -3,12 +3,13 @@ use game_engine::{
     alloc::{Allocator, Backend},
     canvas::Canvas,
     memory::peak_rss_bytes,
+    particle::{Particle, ParticleKind, ParticleType},
     pokemon::{
         Config, Frame, Observer, Replay, benchmark_session,
         render::{HEIGHT, Hud, Renderer, WIDTH},
         replay,
     },
-    with_allocator,
+    with_allocator, with_particle_allocator,
 };
 use std::{
     fs::File,
@@ -23,6 +24,8 @@ use std::{
 struct Cli {
     #[arg(long, value_enum)]
     allocator: Backend,
+    #[arg(long, value_enum, default_value_t = ParticleKind::Standard)]
+    particle_type: ParticleKind,
     #[arg(
         long,
         help = "Show measured trials in a window; drawing is excluded from sim_ns"
@@ -155,15 +158,34 @@ fn main() -> io::Result<()> {
             "dt must be finite and positive",
         ));
     }
-    with_allocator!(cli.allocator, benchmark(&cli))
-}
-fn benchmark<A: Allocator>(cli: &Cli) -> io::Result<()> {
     let recording = cli
         .replay
         .as_ref()
         .map(|path| Replay::read(File::open(path)?))
         .transpose()?;
-    let (cfg, steps) = if let Some(recording) = &recording {
+    // Validate the original complete recording, on the particles it was
+    // recorded with, before changing its visual workload.
+    let expected_game = recording
+        .as_ref()
+        .map(|r| with_allocator!(cli.allocator, game_checksum(r)))
+        .transpose()?;
+    with_particle_allocator!(
+        cli.particle_type,
+        cli.allocator,
+        benchmark(&cli, recording.as_ref(), expected_game)
+    )
+}
+
+fn game_checksum<A: Allocator>(recording: &Replay) -> io::Result<u64> {
+    replay::<A>(recording, None).map(|o| o.game_checksum)
+}
+
+fn benchmark<A: Allocator>(
+    cli: &Cli,
+    recording: Option<&Replay>,
+    expected_game: Option<u64>,
+) -> io::Result<()> {
+    let (cfg, steps) = if let Some(recording) = recording {
         (recording.config()?, recording.actions.len())
     } else {
         (
@@ -182,13 +204,8 @@ fn benchmark<A: Allocator>(cli: &Cli) -> io::Result<()> {
     } else {
         "pokemon-auto"
     };
-    // Validate the original complete recording before changing its visual workload.
-    let expected_game = recording
-        .as_ref()
-        .map(|r| replay::<A>(r, None).map(|o| o.game_checksum))
-        .transpose()?;
     let once = |observe: Observer<'_, A>| {
-        benchmark_session::<A>(cfg, cli.frames, recording.as_ref(), cli.particles, observe)
+        benchmark_session::<A>(cfg, cli.frames, recording, cli.particles, observe)
     };
     let mut drawing = cli
         .draw
@@ -212,7 +229,7 @@ fn benchmark<A: Allocator>(cli: &Cli) -> io::Result<()> {
     }
     if !cli.no_header {
         println!(
-            "allocator,frames,burst,lifetime,seed,trial,encounters,wins,losses,catches,level,created,retired,particle_updates,live,peak_live,checksum,reserved_bytes,sim_ns,peak_rss_bytes,mode,initial_live,setup_ns,teardown_ns,total_ns,trace_enabled,trail,dt,game_checksum,particles,watch"
+            "allocator,frames,burst,lifetime,seed,trial,encounters,wins,losses,catches,level,created,retired,particle_updates,live,peak_live,checksum,reserved_bytes,sim_ns,peak_rss_bytes,mode,initial_live,setup_ns,teardown_ns,total_ns,trace_enabled,trail,dt,game_checksum,particles,watch,particle"
         );
     }
     #[cfg(feature = "window")]
@@ -253,15 +270,15 @@ fn benchmark<A: Allocator>(cli: &Cli) -> io::Result<()> {
                 "Replay gameplay diverged from the recording",
             ));
         }
+        // Other particle types change the effects, so only the gameplay can match.
         if cli.particles.is_none()
-            && recording
-                .as_ref()
-                .is_some_and(|r| r.checksum != result.checksum)
+            && A::Object::NAME == Particle::NAME
+            && recording.is_some_and(|r| r.checksum != result.checksum)
         {
             return Err(io::Error::other("Replay full checksum mismatch"));
         }
         println!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             A::NAME,
             steps,
             cfg.burst,
@@ -292,7 +309,8 @@ fn benchmark<A: Allocator>(cli: &Cli) -> io::Result<()> {
             cfg.dt,
             result.game_checksum,
             cli.particles.map_or(String::new(), |n| n.to_string()),
-            cli.watch
+            cli.watch,
+            A::Object::NAME
         );
         if let Some(out) = &mut trace {
             for f in &samples {

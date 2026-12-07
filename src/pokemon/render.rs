@@ -4,6 +4,7 @@ use super::{Element, MAP, Monster, Pokemon, Species, State};
 use crate::{
     alloc::Allocator,
     canvas::Canvas,
+    particle::ParticleType,
     sprite::{Draw, SpriteSheet},
 };
 
@@ -349,10 +350,11 @@ fn sparks<A: Allocator>(game: &Pokemon<A>, canvas: &mut Canvas) {
     let right = MAP_X + MAP[0].len() as f32 * TILE;
     let bottom = MAP_Y + MAP.len() as f32 * TILE;
     for particle in game.particles() {
-        let x = particle.pos[0] + MAP_X + TILE * 0.5;
-        let y = particle.pos[1] + MAP_Y + TILE * 0.5;
+        let [px, py] = particle.pos();
+        let x = px + MAP_X + TILE * 0.5;
+        let y = py + MAP_Y + TILE * 0.5;
         if (MAP_X + 1.0..right - 1.0).contains(&x) && (MAP_Y + 1.0..bottom - 1.0).contains(&y) {
-            let color = mix(EMBER, SPARK, particle.lifetime as f32 / max_life);
+            let color = mix(EMBER, SPARK, particle.lifetime() as f32 / max_life);
             canvas.fill_rect(x - 1.0, y - 1.0, 2.0, 2.0, color);
         }
     }

@@ -1,5 +1,5 @@
 use super::{BALL_RADIUS, HEIGHT, LEFT_FACE, PADDLE_HALF_H, Pong, RIGHT_FACE, Side, WIDTH};
-use crate::{alloc::Allocator, canvas::Canvas};
+use crate::{alloc::Allocator, canvas::Canvas, particle::ParticleType};
 
 pub const BACKGROUND: u32 = 0x10_14_18;
 pub const FOREGROUND: u32 = 0xE8_E8_E8;
@@ -27,14 +27,9 @@ pub fn draw<A: Allocator>(game: &Pong<A>, canvas: &mut Canvas) {
 
     let max_life = game.config().particle_lifetime.max(1) as f32;
     for particle in game.particles() {
-        let color = fade(particle.lifetime as f32 / max_life);
-        canvas.fill_rect(
-            particle.pos[0] - 1.5,
-            particle.pos[1] - 1.5,
-            3.0,
-            3.0,
-            color,
-        );
+        let color = fade(particle.lifetime() as f32 / max_life);
+        let [x, y] = particle.pos();
+        canvas.fill_rect(x - 1.5, y - 1.5, 3.0, 3.0, color);
     }
 
     let paddle_h = PADDLE_HALF_H * 2.0;

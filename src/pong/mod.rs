@@ -10,7 +10,7 @@ pub use render::draw;
 pub use replay::{Replay, replay};
 pub use trace::{Frame, TRACE_HEADER, TraceMode};
 
-use crate::{alloc::Allocator, particle::Particle};
+use crate::{alloc::Allocator, particle::ParticleType};
 
 pub const WIDTH: f32 = 1024.0;
 pub const HEIGHT: f32 = 768.0;
@@ -192,7 +192,7 @@ impl<A: Allocator> Pong<A> {
         self.alloc.live_count()
     }
 
-    pub fn particles(&self) -> impl Iterator<Item = &Particle> {
+    pub fn particles(&self) -> impl Iterator<Item = &A::Object> {
         self.handles.iter().map(|&handle| self.alloc.get(handle))
     }
 
@@ -207,12 +207,9 @@ impl<A: Allocator> Pong<A> {
         hash = mix_f32(hash, self.left.y);
         hash = mix_f32(hash, self.right.y);
         for &handle in &self.handles {
-            let particle = self.alloc.get(handle);
-            hash = mix_f32(hash, particle.pos[0]);
-            hash = mix_f32(hash, particle.pos[1]);
-            hash = mix_f32(hash, particle.vel[0]);
-            hash = mix_f32(hash, particle.vel[1]);
-            hash = mix(hash, particle.lifetime);
+            for word in self.alloc.get(handle).words() {
+                hash = mix(hash, word);
+            }
         }
         hash
     }
@@ -317,7 +314,7 @@ impl<A: Allocator> Pong<A> {
         for (index, &handle) in self.handles.iter().enumerate() {
             let particle = self.alloc.get_mut(handle);
             particle.update(self.cfg.dt);
-            if particle.lifetime == 0 {
+            if particle.lifetime() == 0 {
                 self.dead.push(index);
             }
         }
@@ -330,7 +327,7 @@ impl<A: Allocator> Pong<A> {
 
     fn spawn(&mut self, count: usize, origin: [f32; 2]) {
         for _ in 0..count {
-            let particle = Particle::at(self.next_seed, origin, self.cfg.particle_lifetime);
+            let particle = A::Object::at(self.next_seed, origin, self.cfg.particle_lifetime);
             self.next_seed += 1;
             self.handles.push(self.alloc.create(particle));
         }
@@ -398,8 +395,9 @@ mod tests {
         BALL_RADIUS, Ball, CpuConfig, HEIGHT, Input, LEFT_FACE, PADDLE_HALF_H, Pong, PongConfig,
         Side, WIDTH, run,
     };
-    use crate::alloc::{
-        Allocator, arena::ArenaAllocator, heap::HeapAllocator, pool::PoolAllocator,
+    use crate::{
+        alloc::{Allocator, arena::ArenaAllocator, heap::HeapAllocator, pool::PoolAllocator},
+        particle::{Debris, ParticleType, Smoke, Spark},
     };
 
     fn quiet() -> PongConfig {
@@ -409,6 +407,30 @@ mod tests {
             particle_lifetime: 5,
             ..PongConfig::default()
         }
+    }
+
+    #[test]
+    fn every_particle_type_plays_the_same_match() {
+        fn check<P: ParticleType>(cfg: &PongConfig, standard: [u32; 2]) {
+            let cpu = CpuConfig::default();
+            let heap = run::<HeapAllocator<P>>(cfg, &cpu, 3_600, None);
+            let pool = run::<PoolAllocator<P>>(cfg, &cpu, 3_600, None);
+            let arena = run::<ArenaAllocator<P>>(cfg, &cpu, 3_600, None);
+            assert_eq!(heap.score, standard, "{}", P::NAME);
+            for other in [pool, arena] {
+                assert_eq!(other.checksum, heap.checksum, "{}", P::NAME);
+                assert_eq!(other.retired, heap.retired, "{}", P::NAME);
+            }
+        }
+        let cfg = PongConfig {
+            trail: 8,
+            burst: 6,
+            ..PongConfig::default()
+        };
+        let standard = run::<PoolAllocator>(&cfg, &CpuConfig::default(), 3_600, None).score;
+        check::<Spark>(&cfg, standard);
+        check::<Smoke>(&cfg, standard);
+        check::<Debris>(&cfg, standard);
     }
 
     #[test]
