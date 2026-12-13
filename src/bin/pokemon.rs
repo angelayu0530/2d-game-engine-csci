@@ -1,23 +1,31 @@
+use std::{
+    fs::File,
+    hint::black_box,
+    io::{self, Write},
+    path::PathBuf,
+    time::Instant,
+};
+
 use clap::Parser;
 use game_engine::{
     alloc::{Allocator, Backend},
+    bench::{trace_file, warn_if_debug},
     canvas::Canvas,
     memory::peak_rss_bytes,
     particle::{Particle, ParticleKind, ParticleType},
     pokemon::{
-        Config, Frame, Observer, Replay, benchmark_session,
+        Config, Frame, Observer, Pokemon, Replay, TRACE_HEADER, benchmark_session,
         render::{HEIGHT, Hud, Renderer, WIDTH},
         replay,
     },
     with_allocator, with_particle_allocator,
 };
-use std::{
-    fs::File,
-    hint::black_box,
-    io::{self, BufWriter, Write},
-    path::PathBuf,
-    time::Instant,
-};
+
+const CSV_HEADER: &str = "allocator,frames,burst,lifetime,seed,trial,encounters,wins,losses,catches,\
+                          level,created,retired,particle_updates,live,peak_live,checksum,\
+                          reserved_bytes,sim_ns,peak_rss_bytes,mode,initial_live,setup_ns,\
+                          teardown_ns,total_ns,trace_enabled,trail,dt,game_checksum,particles,watch,\
+                          particle";
 
 #[derive(Parser)]
 #[command(about = "Headless Pokemon-style expedition and allocator benchmark")]
@@ -62,90 +70,17 @@ struct Cli {
     draw: bool,
     #[arg(long)]
     no_header: bool,
-    #[arg(long, conflicts_with_all = ["frames", "seed", "burst", "lifetime", "trail", "dt"], help = "Benchmark an exact recorded player session")]
+    #[arg(
+        long,
+        conflicts_with_all = ["frames", "seed", "burst", "lifetime", "trail", "dt"],
+        help = "Benchmark an exact recorded player session"
+    )]
     replay: Option<PathBuf>,
-}
-#[cfg(feature = "window")]
-mod view {
-    use std::time::{Duration, Instant};
-
-    use game_engine::{
-        alloc::Allocator,
-        canvas::Canvas,
-        pokemon::{
-            Pokemon,
-            render::{HEIGHT, Hud, Renderer, WIDTH},
-        },
-        window::{Error, Scale, Window, WindowConfig},
-    };
-
-    /// Redraw at most this often, so heavy loads are not slowed by drawing
-    /// every step.
-    const REDRAW: Duration = Duration::from_millis(16);
-
-    /// A window showing the Pokémon session being benchmarked. Closing it (or Esc)
-    /// stops the drawing; the benchmark carries on headless.
-    pub struct View {
-        window: Option<Window>,
-        canvas: Canvas,
-        renderer: Renderer,
-        title: String,
-        drawn: Option<Instant>,
-    }
-
-    impl View {
-        pub fn open(title: String) -> Result<Self, Error> {
-            let window = Window::open(&WindowConfig {
-                title: title.clone(),
-                width: WIDTH,
-                height: HEIGHT,
-                scale: Scale::X2,
-                fps: 0,
-                ..WindowConfig::default()
-            })?;
-            Ok(Self {
-                window: Some(window),
-                canvas: Canvas::new(WIDTH, HEIGHT),
-                renderer: Renderer::new(),
-                title,
-                drawn: None,
-            })
-        }
-
-        pub fn show<A: Allocator>(
-            &mut self,
-            fight: &Pokemon<A>,
-            trial: u32,
-            step: usize,
-            steps: usize,
-        ) {
-            let Some(window) = &mut self.window else {
-                return;
-            };
-            if !window.is_open() {
-                self.window = None;
-                return;
-            }
-            if step < steps && self.drawn.is_some_and(|at| at.elapsed() < REDRAW) {
-                return;
-            }
-            self.renderer.draw(fight, &Hud::default(), &mut self.canvas);
-            window.set_title(&format!(
-                "{}  trial {}  step {step}/{steps}  {} particles",
-                self.title,
-                trial + 1,
-                fight.live_particles()
-            ));
-            if window.present(&self.canvas).is_err() {
-                self.window = None;
-            }
-            self.drawn = Some(Instant::now());
-        }
-    }
 }
 
 fn main() -> io::Result<()> {
     let cli = Cli::parse();
+    warn_if_debug();
     if cli.watch && !cfg!(feature = "window") {
         return Err(io::Error::other("--watch needs the default window feature"));
     }
@@ -163,8 +98,8 @@ fn main() -> io::Result<()> {
         .as_ref()
         .map(|path| Replay::read(File::open(path)?))
         .transpose()?;
-    // Validate the original complete recording, on the particles it was
-    // recorded with, before changing its visual workload.
+    // Check the recording replays with its own particles and load before
+    // --particle-type or --particles changes them.
     let expected_game = recording
         .as_ref()
         .map(|r| with_allocator!(cli.allocator, game_checksum(r)))
@@ -211,30 +146,19 @@ fn benchmark<A: Allocator>(
         .draw
         .then(|| (Renderer::new(), Canvas::new(WIDTH, HEIGHT)));
     let hud = Hud::default();
-    let mut trace = cli
-        .trace
-        .as_ref()
-        .map(File::create)
-        .transpose()?
-        .map(BufWriter::new);
-    if let Some(out) = &mut trace {
-        writeln!(
-            out,
-            "mode,allocator,trial,frame,step_ns,live,reserved_bytes,wins,catches,\
-             created,retired,minor_faults,rss_bytes,draw_ns"
-        )?;
-    }
+    let mut trace = trace_file(cli.trace.as_deref(), TRACE_HEADER)?;
     for _ in 0..cli.warmups {
         black_box(once(None)?);
     }
     if !cli.no_header {
-        println!(
-            "allocator,frames,burst,lifetime,seed,trial,encounters,wins,losses,catches,level,created,retired,particle_updates,live,peak_live,checksum,reserved_bytes,sim_ns,peak_rss_bytes,mode,initial_live,setup_ns,teardown_ns,total_ns,trace_enabled,trail,dt,game_checksum,particles,watch,particle"
-        );
+        println!("{CSV_HEADER}");
     }
     #[cfg(feature = "window")]
-    let mut view = if cli.watch {
-        Some(view::View::open(format!("Pokemon bench [{}]", A::NAME)).map_err(io::Error::other)?)
+    let mut preview = if cli.watch {
+        let title = format!("Pokemon bench [{}]", A::NAME);
+        let window =
+            game_engine::bench::Preview::open(title, WIDTH, HEIGHT).map_err(io::Error::other)?;
+        Some((window, Renderer::new()))
     } else {
         None
     };
@@ -245,7 +169,7 @@ fn benchmark<A: Allocator>(
         if tracing {
             samples.reserve(steps);
         }
-        let mut observe = |game: &game_engine::pokemon::Pokemon<A>, mut frame: Frame| {
+        let mut observe = |game: &Pokemon<A>, mut frame: Frame| {
             if let Some((renderer, canvas)) = &mut drawing {
                 let start = Instant::now();
                 renderer.draw(game, &hud, canvas);
@@ -256,8 +180,11 @@ fn benchmark<A: Allocator>(
                 samples.push(frame);
             }
             #[cfg(feature = "window")]
-            if let Some(view) = &mut view {
-                view.show(game, trial, frame.index as usize + 1, steps);
+            if let Some((window, renderer)) = &mut preview {
+                let step = frame.index as usize + 1;
+                window.show(trial, step, steps, game.live_particles(), |canvas| {
+                    renderer.draw(game, &hud, canvas);
+                });
             }
         };
         let result = once(if tracing || cli.watch {
@@ -313,24 +240,8 @@ fn benchmark<A: Allocator>(
             A::Object::NAME
         );
         if let Some(out) = &mut trace {
-            for f in &samples {
-                writeln!(
-                    out,
-                    "{mode},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-                    A::NAME,
-                    trial,
-                    f.index,
-                    f.step.as_nanos(),
-                    f.live,
-                    f.reserved_bytes,
-                    f.wins,
-                    f.catches,
-                    f.created,
-                    f.retired,
-                    f.minor_faults,
-                    f.rss_bytes,
-                    f.draw.as_nanos()
-                )?;
+            for frame in &samples {
+                frame.write_csv(out, mode, A::NAME, trial)?;
             }
         }
     }

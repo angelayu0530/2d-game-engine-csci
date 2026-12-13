@@ -618,8 +618,8 @@ impl<A: Allocator> Fight<A> {
         self.rng
     }
 
-    /// Spawns this step's effects. Counts scale with the particle target so a
-    /// swing at 10M particles throws 100k sparks, not 24.
+    /// Spawns this step's effects. Burst sizes scale with the particle target,
+    /// so a shot at 10M particles throws 50k particles, not 12.
     fn emit(&mut self, input: Input) {
         let n = self.cfg.particles;
         for event in self.events.drain(..) {

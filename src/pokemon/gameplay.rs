@@ -1,5 +1,5 @@
 //! Battle and exploration rules. These never read or update particle state.
-use super::*;
+use super::{Action, Allocator, Element, MAP, Monster, Pokemon, Species};
 
 impl<A: Allocator> Pokemon<A> {
     /// Apply one turn and report whether it produces a visual burst.

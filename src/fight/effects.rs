@@ -24,27 +24,27 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
-        Kind::Ember,
-        Kind::Shot,
-        Kind::Spark,
-        Kind::Blood,
-        Kind::Heal,
-        Kind::Fire,
-        Kind::Spray,
-        Kind::Blast,
+    pub const ALL: [Self; 8] = [
+        Self::Ember,
+        Self::Shot,
+        Self::Spark,
+        Self::Blood,
+        Self::Heal,
+        Self::Fire,
+        Self::Spray,
+        Self::Blast,
     ];
 
     /// Upper bound of this kind's spawn lifetime, for fading.
     pub const fn max_life(self) -> u32 {
         match self {
-            Kind::Ember | Kind::Blast => MAX_LIFE,
-            Kind::Shot => 14,
-            Kind::Spark => 45,
-            Kind::Blood => 40,
-            Kind::Heal => 80,
-            Kind::Fire => 16,
-            Kind::Spray => 60,
+            Self::Ember | Self::Blast => MAX_LIFE,
+            Self::Shot => 14,
+            Self::Spark => 45,
+            Self::Blood => 40,
+            Self::Heal => 80,
+            Self::Fire => 16,
+            Self::Spray => 60,
         }
     }
 }
@@ -83,8 +83,8 @@ impl<A: Allocator> Generation<A> {
 /// Particles spawned during one [`EPOCH`] share a generation with its own
 /// allocator. A generation stops receiving particles when its epoch ends and
 /// is reclaimed once its last particle dies, at most [`MAX_LIFE`] steps later,
-/// so an arena never has to wait for the whole room to go quiet. Every
-/// backend uses the same generations, so the comparison stays like for like.
+/// so an arena never has to wait for the whole room to go quiet. All three
+/// backends use the same generations.
 pub struct Effects<A: Allocator> {
     gens: Vec<Generation<A>>,
     current: usize,
@@ -182,14 +182,12 @@ impl<A: Allocator> Effects<A> {
         if self.epoch_left == 0 {
             self.epoch_left = EPOCH;
             let previous = self.current;
-            self.current =
-                match (0..self.gens.len()).find(|&i| i != previous && !self.gens[i].dirty) {
-                    Some(index) => index,
-                    None => {
-                        self.gens.push(Generation::new());
-                        self.gens.len() - 1
-                    }
-                };
+            self.current = (0..self.gens.len())
+                .find(|&i| i != previous && !self.gens[i].dirty)
+                .unwrap_or_else(|| {
+                    self.gens.push(Generation::new());
+                    self.gens.len() - 1
+                });
         }
     }
 

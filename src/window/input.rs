@@ -38,15 +38,15 @@ pub enum MouseButton {
 }
 
 impl MouseButton {
-    pub const ALL: [MouseButton; 3] = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
+    pub const ALL: [Self; 3] = [Self::Left, Self::Middle, Self::Right];
 }
 
 impl From<MouseButton> for minifb::MouseButton {
     fn from(button: MouseButton) -> Self {
         match button {
-            MouseButton::Left => minifb::MouseButton::Left,
-            MouseButton::Middle => minifb::MouseButton::Middle,
-            MouseButton::Right => minifb::MouseButton::Right,
+            MouseButton::Left => Self::Left,
+            MouseButton::Middle => Self::Middle,
+            MouseButton::Right => Self::Right,
         }
     }
 }

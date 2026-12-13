@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Benchmark every allocator.
+"""Benchmark every allocator. Every chart is its own image under results/charts/.
 
 1. Summary: the basic workload, repeated per particle type, allocator, and count
-   (results/bench.csv, one bench-<type>.svg per particle type, and bar charts comparing types).
+   (results/bench.csv). Charts: runtime and memory per particle type, and the memory one
+   more object costs.
 2. Traces: every game at every count and particle type, one fresh process per allocator,
    one CSV row per frame (results/traces/<count>/<game>[-<type>]-<allocator>.csv; no suffix
-   for the standard 20 B particle), charted as one games x metrics grid per count and type
-   (results/bench-<count>[-<type>].svg). Count 0 runs every game and type with no particles
-   at all, the cost of the scenario alone; basic has no scenario, so it skips count 0. Each
-   trace is repeated --trace-runs times.
-3. Comparison: percentile, box, bar, and memory charts plus a winner scorecard from those
-   traces (results/bench-*.png, see compare.py).
+   for the standard 20 B particle). Charts per count and game: <count>/fps-<game>.png,
+   low-fps, reserved, and rss; other particle types go in <count>/<type>/. Count 0 runs every
+   game with no particles at all, the cost of the scenario alone; basic skips it. Each trace
+   is repeated --trace-runs times.
+3. Comparison: box plot, memory, page fault, frame-time breakdown, and particle type charts,
+   and a winner scorecard, from those traces (see compare.py).
 """
 
 import argparse
@@ -52,16 +53,17 @@ def main() -> None:
     parser.add_argument("--warmups", type=int, default=2, help="summary: warmup runs per process")
     parser.add_argument("--trials", type=int, default=10, help="summary: measured trials per process")
     parser.add_argument("--out", type=Path, default=ROOT / "results" / "bench.csv")
-    parser.add_argument("--games", nargs="+", choices=GAMES, default=GAMES, help="traces: grid columns")
+    parser.add_argument("--games", nargs="+", choices=GAMES, default=GAMES, help="traces: games to run")
     parser.add_argument("--frames", type=int, default=600,
                         help="traces: frames per game (basic: update passes, plus spawn and teardown)")
     parser.add_argument("--fight-replay", type=Path, default=ROOT / "results" / "fight.fightrec",
                         help="traces: boss fight recorded with fight-window --record")
     parser.add_argument("--trace-dir", type=Path, default=ROOT / "results" / "traces")
     parser.add_argument("--trace-runs", type=int, default=3,
-                        help="traces: processes per game, allocator, and count (the grid shows the first)")
+                        help="traces: processes per game, allocator, and count (per-frame charts show the first)")
     parser.add_argument("--no-summary", action="store_true", help="skip the basic-workload summary")
     parser.add_argument("--no-traces", action="store_true", help="skip the per-frame game traces")
+    parser.add_argument("--charts", type=Path, default=ROOT / "results" / "charts", help="chart folder")
     parser.add_argument("--no-plot", action="store_true", help="write CSVs only")
     args = parser.parse_args()
     if args.frames <= 0 or args.trace_runs <= 0:
@@ -82,7 +84,7 @@ def main() -> None:
     if not args.no_summary and any(count > 0 for count in args.counts):
         run_summary(args)
         if python:
-            run_plot(python, [args.out], args.out.with_suffix(".svg"))
+            run_plot(python, [args.out], args.charts, args.out.stem)
     if not args.no_traces:
         traced = []
         for count in sorted(args.counts):
@@ -91,17 +93,18 @@ def main() -> None:
                 traced.append(count)
             for particle, paths in by_type.items() if python else ():
                 label = format_count(count)
-                load = "no particles, scenario only" if count == 0 else f"{label} target live particles"
+                load = "No particles, scenario only" if count == 0 else f"{label} target live particles"
                 kind = "" if particle == "standard" else f", {particle} particles"
-                title = f"{load}{kind}: one fresh process per allocator, no warmup, {args.frames} frames"
-                name = label if particle == "standard" else f"{label}-{particle}"
-                run_plot(python, paths, args.out.with_name(f"{args.out.stem}-{name}.svg"),
-                         extra=["--grid", "--title", title])
+                note = f"{load}{kind}, one fresh process per allocator, no warmup."
+                folder = args.charts / label
+                if particle != "standard":
+                    folder /= particle
+                run_plot(python, paths, folder, "", extra=["--frame-metrics", "--note", note])
         if python and traced and len(args.allocators) > 1:
             subprocess.run(
                 [python, str(ROOT / "scripts" / "compare.py"), "--trace-dir", str(args.trace_dir),
                  "--counts", *[format_count(count) for count in traced],
-                 "--out", str(args.out.with_suffix(""))],
+                 "--out-dir", str(args.charts)],
                 check=True,
             )
 

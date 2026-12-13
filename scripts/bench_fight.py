@@ -37,7 +37,7 @@ def main():
     parser.add_argument('--warmups', type=int, default=1, help='unmeasured replays inside each process')
     parser.add_argument('--frames', type=positive, help='replay only the first N steps (shortens 10M runs)')
     parser.add_argument('--trace', action='store_true',
-                        help='also write per-step trace CSVs and one per-load chart (adds overhead to sim_ns)')
+                        help='also write per-step trace CSVs and per-load charts (adds overhead to sim_ns)')
     parser.add_argument('--no-plot', action='store_true', help='write the CSV only')
     parser.add_argument('--watch', action='store_true',
                         help='show every measured run in a window as it plays; drawing is excluded from sim_ns')
@@ -92,10 +92,10 @@ def main():
     if python is None:
         raise SystemExit('matplotlib is required to write charts: pip install matplotlib. The results CSV is already saved.')
     if len(args.particles) >= 2:
-        run_plot(python, [args.out], args.out.with_suffix('.png'))
+        run_plot(python, [args.out], args.out.parent / 'charts', args.out.stem)
     for particles, paths in traces.items():
         if paths:
-            run_plot(python, paths, args.out.with_name(f'{args.out.stem}-{particles}.png'), presentation=True)
+            run_plot(python, paths, args.out.parent / 'charts', f'{args.out.stem}-{particles}')
 
 
 def measure(replay, allocator, particles, args, trace):

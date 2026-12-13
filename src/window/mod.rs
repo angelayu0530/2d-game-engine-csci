@@ -168,7 +168,7 @@ impl Window {
             |button| self.inner.get_mouse_down(button.into()),
             self.inner
                 .get_mouse_pos(MouseMode::Discard)
-                .map(|(x, y)| [x, y]),
+                .map(<[f32; 2]>::from),
         );
     }
 

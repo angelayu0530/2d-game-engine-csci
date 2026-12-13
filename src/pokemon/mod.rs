@@ -8,7 +8,10 @@ mod gameplay;
 #[cfg(test)]
 use gameplay::damage;
 
-use std::time::{Duration, Instant};
+use std::{
+    io::{self, Write},
+    time::{Duration, Instant},
+};
 
 use crate::{
     alloc::Allocator,
@@ -63,7 +66,7 @@ pub enum Species {
     Poliwag = 8,
 }
 impl Species {
-    pub const ALL: [Species; 9] = [
+    pub const ALL: [Self; 9] = [
         Self::Charmander,
         Self::Vulpix,
         Self::Growlithe,
@@ -381,8 +384,8 @@ impl<A: Allocator> Pokemon<A> {
             self.state.wins,
             self.state.losses,
             self.state.catches,
-            self.state.wild.is_some() as u64,
-            self.state.pending.is_some() as u64,
+            u64::from(self.state.wild.is_some()),
+            u64::from(self.state.pending.is_some()),
             self.state.collection.len() as u64,
         ] {
             mix(value);
@@ -485,10 +488,8 @@ impl<A: Allocator> Drop for Pokemon<A> {
     }
 }
 
-/// One turn's cost and state. `created`, `retired`, and `minor_faults` count
-/// this turn only; `rss_bytes` is read after it, outside its timing. `draw`
-/// is the time to draw the turn afterwards, zero unless the caller draws and
-/// times it.
+/// Timing and state for one turn. `created`, `retired`, and `minor_faults`
+/// cover this turn only. `draw` stays zero unless the caller draws and times it.
 #[derive(Debug, Clone, Copy)]
 pub struct Frame {
     pub index: u32,
@@ -502,6 +503,35 @@ pub struct Frame {
     pub minor_faults: u64,
     pub rss_bytes: usize,
     pub draw: Duration,
+}
+
+pub const TRACE_HEADER: &str = "mode,allocator,trial,frame,step_ns,live,reserved_bytes,wins,catches,\
+                                created,retired,minor_faults,rss_bytes,draw_ns";
+
+impl Frame {
+    pub fn write_csv(
+        &self,
+        out: &mut impl Write,
+        mode: &str,
+        allocator: &str,
+        trial: u32,
+    ) -> io::Result<()> {
+        writeln!(
+            out,
+            "{mode},{allocator},{trial},{},{},{},{},{},{},{},{},{},{},{}",
+            self.index,
+            self.step.as_nanos(),
+            self.live,
+            self.reserved_bytes,
+            self.wins,
+            self.catches,
+            self.created,
+            self.retired,
+            self.minor_faults,
+            self.rss_bytes,
+            self.draw.as_nanos(),
+        )
+    }
 }
 
 pub fn run<A: Allocator>(
@@ -521,18 +551,18 @@ pub fn run<A: Allocator>(
     )
 }
 
-/// State observers run outside simulation timing (for GUI viewing or trace collection).
+/// Called after every step with the game and that step's sample, outside the timing.
 pub type Observer<'a, A> = Option<&'a mut dyn FnMut(&Pokemon<A>, Frame)>;
 
-/// Run an automated or recorded session, optionally maintaining an exact live effect target.
-/// Callers validate a recording at its original load before using scaled results.
+/// Plays an automated or recorded session. With `particles`, effects are
+/// topped up to exactly that many live particles every step.
 pub fn benchmark_session<A: Allocator>(
     cfg: Config,
     frames: u32,
     recording: Option<&Replay>,
     particles: Option<usize>,
     observe: Observer<'_, A>,
-) -> std::io::Result<Outcome> {
+) -> io::Result<Outcome> {
     let setup = Instant::now();
     let mut game = match recording {
         Some(r) => Pokemon::<A>::from_snapshot(&r.initial)?,
