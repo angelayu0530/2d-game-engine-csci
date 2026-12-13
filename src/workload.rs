@@ -55,9 +55,9 @@ pub enum Phase {
 impl Phase {
     pub fn label(self) -> &'static str {
         match self {
-            Phase::Spawn => "spawn",
-            Phase::Update => "update",
-            Phase::Teardown => "teardown",
+            Self::Spawn => "spawn",
+            Self::Update => "update",
+            Self::Teardown => "teardown",
         }
     }
 }
@@ -65,7 +65,7 @@ impl Phase {
 /// One traced step: frame 0 spawns, frames `1..=updates` update, and the last
 /// frame tears down. `created`, `retired`, and `minor_faults` count this step
 /// only; `rss_bytes` is read after it, outside its timing.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
     pub index: u32,
     pub phase: Phase,

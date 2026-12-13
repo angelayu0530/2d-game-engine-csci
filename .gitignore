@@ -4,6 +4,7 @@ results/*.csv
 results/*.png
 results/*.svg
 results/traces/
+results/charts/
 results/videos/
 .DS_Store
 __pycache__/

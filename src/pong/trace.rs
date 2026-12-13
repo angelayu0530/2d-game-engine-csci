@@ -20,18 +20,16 @@ pub enum TraceMode {
 impl TraceMode {
     pub fn label(self) -> &'static str {
         match self {
-            TraceMode::CpuVsCpu => "cpu-vs-cpu",
-            TraceMode::HumanReplay => "human-replay",
-            TraceMode::HumanLive => "human-live",
+            Self::CpuVsCpu => "cpu-vs-cpu",
+            Self::HumanReplay => "human-replay",
+            Self::HumanLive => "human-live",
         }
     }
 }
 
-/// One step's cost and state. `created`, `retired`, and `minor_faults` count
-/// this step only; `rss_bytes` is read after it, outside its timing. `draw`
-/// is the time to draw the frame afterwards, zero unless the caller draws and
-/// times it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Timing and state for one step. `created`, `retired`, and `minor_faults`
+/// cover this step only. `draw` stays zero unless the caller draws and times it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
     pub index: u32,
     pub step: Duration,

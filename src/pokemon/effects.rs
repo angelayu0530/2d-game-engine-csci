@@ -1,5 +1,6 @@
 //! Allocator-backed visual effects; independent of gameplay randomness.
-use super::*;
+use super::{Allocator, Pokemon};
+use crate::particle::ParticleType;
 
 impl<A: Allocator> Pokemon<A> {
     pub(super) fn effects(&mut self, count: usize) {
@@ -24,8 +25,7 @@ impl<A: Allocator> Pokemon<A> {
                 self.retired += 1;
             }
         }
-        // No handles survive: reuse arena blocks before the next effect burst.
-        // Without this, short-lived effects accumulate storage until a scene reset.
+        // Otherwise the arena keeps growing until the battle ends.
         if self.handles.is_empty() {
             self.alloc.reclaim();
         }

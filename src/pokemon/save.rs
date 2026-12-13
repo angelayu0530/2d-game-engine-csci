@@ -1,4 +1,5 @@
-use super::*;
+use super::{Allocator, Config, MAP, Monster, Pokemon, Species, State};
+use crate::particle::ParticleType;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -45,6 +46,12 @@ impl Words<'_> {
 }
 impl<A: Allocator> Pokemon<A> {
     pub fn snapshot(&self) -> String {
+        fn monster(text: &mut String, m: Monster) {
+            text.push_str(&format!(
+                "{} {} {} {}\n",
+                m.species as u8, m.level, m.hp, m.xp
+            ));
+        }
         let mut text = format!(
             "POKEMON_SAVE_3\n{} {} {} {} {}\n{} {} {} {} {} {} {}\n",
             self.cfg.seed,
@@ -65,12 +72,6 @@ impl<A: Allocator> Pokemon<A> {
             "{} {} {} {} {} {} {}\n",
             s.position[0], s.position[1], s.balls, s.encounters, s.wins, s.losses, s.catches
         ));
-        fn monster(text: &mut String, m: Monster) {
-            text.push_str(&format!(
-                "{} {} {} {}\n",
-                m.species as u8, m.level, m.hp, m.xp
-            ));
-        }
         monster(&mut text, s.starter);
         text.push_str(&format!("{}\n", u8::from(s.wild.is_some())));
         if let Some(m) = s.wild {

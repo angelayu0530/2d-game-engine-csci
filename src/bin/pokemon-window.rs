@@ -159,7 +159,7 @@ fn action(
                     };
                 }
             } else {
-                hud.command = move_command(&hud.command, row, col);
+                hud.command = move_command(hud.command, row, col);
             }
             return Action::Wait;
         }
@@ -186,7 +186,7 @@ fn confirm(hud: &mut Hud, party_len: usize) -> Action {
     }
 }
 
-fn move_command(command: &BattleCommand, row_delta: i32, col_delta: i32) -> BattleCommand {
+fn move_command(command: BattleCommand, row_delta: i32, col_delta: i32) -> BattleCommand {
     let (mut row, mut col) = match command {
         BattleCommand::Fight => (0, 0),
         BattleCommand::Catch => (0, 1),

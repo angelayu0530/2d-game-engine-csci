@@ -15,10 +15,10 @@ pub enum Turn {
 impl Turn {
     pub fn from_quarters(quarters: i32) -> Self {
         match quarters.rem_euclid(4) {
-            0 => Turn::None,
-            1 => Turn::Quarter,
-            2 => Turn::Half,
-            _ => Turn::ThreeQuarter,
+            0 => Self::None,
+            1 => Self::Quarter,
+            2 => Self::Half,
+            _ => Self::ThreeQuarter,
         }
     }
 }
@@ -98,10 +98,6 @@ impl SpriteSheet {
             }
         }
         Ok(Self { tile, pixels })
-    }
-
-    pub fn tile_size(&self) -> usize {
-        self.tile
     }
 
     pub fn len(&self) -> usize {

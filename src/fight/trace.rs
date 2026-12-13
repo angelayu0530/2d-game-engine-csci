@@ -10,11 +10,9 @@ pub const TRACE_HEADER: &str = "mode,allocator,particles,trial,frame,step_ns,liv
                                 knight_hp,boss_hp,created,retired,minor_faults,rss_bytes,draw_ns";
 const MODE: &str = "fight-replay";
 
-/// One step's cost and state, for per-frame charts. `created`, `retired`, and
-/// `minor_faults` count this step only; `rss_bytes` is read after it, outside
-/// its timing. `draw` is the time to draw the step afterwards, zero unless the
-/// caller draws and times it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Timing and state for one step. `created`, `retired`, and `minor_faults`
+/// cover this step only. `draw` stays zero unless the caller draws and times it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
     pub index: u32,
     pub step: Duration,

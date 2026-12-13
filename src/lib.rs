@@ -1,4 +1,5 @@
 pub mod alloc;
+pub mod bench;
 pub mod canvas;
 pub mod fight;
 pub mod memory;

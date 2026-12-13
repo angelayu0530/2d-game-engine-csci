@@ -1,7 +1,7 @@
 use std::{
     fs::File,
     hint::black_box,
-    io::{self, BufReader, BufWriter, Write},
+    io::{self, BufReader, Write},
     path::PathBuf,
     time::Instant,
 };
@@ -9,6 +9,7 @@ use std::{
 use clap::Parser;
 use game_engine::{
     alloc::{Allocator, Backend},
+    bench::{trace_file, warn_if_debug},
     canvas::Canvas,
     fight::{
         Fight, FightConfig, Frame, HEIGHT, Input, Replay, TRACE_HEADER, WIDTH, render::Renderer,
@@ -64,87 +65,9 @@ struct Cli {
     watch: bool,
 }
 
-#[cfg(feature = "window")]
-mod view {
-    use std::time::{Duration, Instant};
-
-    use game_engine::{
-        alloc::Allocator,
-        canvas::Canvas,
-        fight::{Fight, HEIGHT, WIDTH, render::Renderer},
-        window::{Error, Scale, Window, WindowConfig},
-    };
-
-    /// Redraw at most this often, so heavy loads are not slowed by drawing
-    /// every step.
-    const REDRAW: Duration = Duration::from_millis(16);
-
-    /// A window showing the fight being benchmarked. Closing it (or Esc)
-    /// stops the drawing; the benchmark carries on headless.
-    pub struct View {
-        window: Option<Window>,
-        canvas: Canvas,
-        renderer: Renderer,
-        title: String,
-        drawn: Option<Instant>,
-    }
-
-    impl View {
-        pub fn open(title: String) -> Result<Self, Error> {
-            let window = Window::open(&WindowConfig {
-                title: title.clone(),
-                width: WIDTH as usize,
-                height: HEIGHT as usize,
-                scale: Scale::X2,
-                fps: 0,
-                ..WindowConfig::default()
-            })?;
-            Ok(Self {
-                window: Some(window),
-                canvas: Canvas::new(WIDTH as usize, HEIGHT as usize),
-                renderer: Renderer::new(),
-                title,
-                drawn: None,
-            })
-        }
-
-        pub fn show<A: Allocator>(
-            &mut self,
-            fight: &Fight<A>,
-            trial: u32,
-            step: usize,
-            steps: usize,
-        ) {
-            let Some(window) = &mut self.window else {
-                return;
-            };
-            if !window.is_open() {
-                self.window = None;
-                return;
-            }
-            if step < steps && self.drawn.is_some_and(|at| at.elapsed() < REDRAW) {
-                return;
-            }
-            self.renderer.draw(fight, &mut self.canvas);
-            window.set_title(&format!(
-                "{}  trial {}  step {step}/{steps}  {} particles",
-                self.title,
-                trial + 1,
-                fight.live_particles()
-            ));
-            if window.present(&self.canvas).is_err() {
-                self.window = None;
-            }
-            self.drawn = Some(Instant::now());
-        }
-    }
-}
-
 fn main() -> io::Result<()> {
     let cli = Cli::parse();
-    if cfg!(debug_assertions) {
-        eprintln!("warning: debug build; timings are not representative, use --release");
-    }
+    warn_if_debug();
     if cli.watch && !cfg!(feature = "window") {
         return Err(io::Error::other(
             "--watch needs a build with the default `window` feature",
@@ -166,14 +89,7 @@ fn bench<A: Allocator>(cli: &Cli, recorded: &Replay) -> io::Result<()> {
     let inputs: &[Input] = &recorded.inputs[..frames];
     let complete = frames == recorded.inputs.len();
 
-    let mut trace_out = match &cli.trace {
-        Some(path) => {
-            let mut out = BufWriter::new(File::create(path)?);
-            writeln!(out, "{TRACE_HEADER}")?;
-            Some(out)
-        }
-        None => None,
-    };
+    let mut trace_out = trace_file(cli.trace.as_deref(), TRACE_HEADER)?;
     let mut trace_buf: Vec<Frame> =
         Vec::with_capacity(if trace_out.is_some() { frames } else { 0 });
 
@@ -184,16 +100,13 @@ fn bench<A: Allocator>(cli: &Cli, recorded: &Replay) -> io::Result<()> {
         println!("{CSV_HEADER}");
     }
     #[cfg(feature = "window")]
-    let mut view = match cli.watch {
-        true => Some(
-            view::View::open(format!(
-                "Boss Fight bench [{}] {} particles",
-                A::NAME,
-                cfg.particles
-            ))
-            .map_err(io::Error::other)?,
-        ),
-        false => None,
+    let mut preview = if cli.watch {
+        let title = format!("Boss Fight bench [{}] {} particles", A::NAME, cfg.particles);
+        let window = game_engine::bench::Preview::open(title, WIDTH as usize, HEIGHT as usize)
+            .map_err(io::Error::other)?;
+        Some((window, Renderer::new()))
+    } else {
+        None
     };
     let tracing = trace_out.is_some();
     let mut drawing = cli.draw.then(|| {
@@ -215,8 +128,11 @@ fn bench<A: Allocator>(cli: &Cli, recorded: &Replay) -> io::Result<()> {
                 trace_buf.push(frame);
             }
             #[cfg(feature = "window")]
-            if let Some(view) = &mut view {
-                view.show(fight, trial, frame.index as usize + 1, frames);
+            if let Some((window, renderer)) = &mut preview {
+                let step = frame.index as usize + 1;
+                window.show(trial, step, frames, fight.live_particles(), |canvas| {
+                    renderer.draw(fight, canvas);
+                });
             }
         };
         let result = if tracing || cli.watch {

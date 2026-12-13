@@ -1,7 +1,7 @@
 use std::{
     fs::File,
     hint::black_box,
-    io::{self, BufReader, BufWriter, Write},
+    io::{self, BufReader, Write},
     path::PathBuf,
     time::Instant,
 };
@@ -9,6 +9,7 @@ use std::{
 use clap::Parser;
 use game_engine::{
     alloc::{Allocator, Backend},
+    bench::{trace_file, warn_if_debug},
     canvas::Canvas,
     memory::peak_rss_bytes,
     particle::{ParticleKind, ParticleType},
@@ -75,9 +76,7 @@ struct Cli {
 
 fn main() -> io::Result<()> {
     let cli = Cli::parse();
-    if cfg!(debug_assertions) {
-        eprintln!("warning: debug build; timings are not representative, use --release");
-    }
+    warn_if_debug();
     let recorded = match &cli.replay {
         Some(path) => Some(Replay::read(BufReader::new(File::open(path)?))?),
         None => None,
@@ -115,14 +114,7 @@ fn play<A: Allocator>(cli: &Cli, recorded: Option<&Replay>) -> io::Result<()> {
         if cli.draw { WIDTH as usize } else { 0 },
         if cli.draw { HEIGHT as usize } else { 0 },
     );
-    let mut trace_out = match &cli.trace {
-        Some(path) => {
-            let mut out = BufWriter::new(File::create(path)?);
-            writeln!(out, "{TRACE_HEADER}")?;
-            Some(out)
-        }
-        None => None,
-    };
+    let mut trace_out = trace_file(cli.trace.as_deref(), TRACE_HEADER)?;
     let mut trace_buf: Vec<Frame> =
         Vec::with_capacity(if trace_out.is_some() { frames } else { 0 });
 

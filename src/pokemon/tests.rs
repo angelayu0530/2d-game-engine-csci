@@ -609,3 +609,33 @@ fn scaled_replay_preserves_resumed_gameplay_and_observers_do_not_change_results(
         assert_eq!(watched.peak_live, target);
     }
 }
+
+#[test]
+fn trace_row_matches_header_columns() {
+    let frame = Frame {
+        index: 7,
+        step: Duration::from_nanos(1_234),
+        live: 56,
+        reserved_bytes: 4_096,
+        wins: 2,
+        catches: 3,
+        created: 8,
+        retired: 9,
+        minor_faults: 10,
+        rss_bytes: 65_536,
+        draw: Duration::from_nanos(777),
+    };
+    let mut row = Vec::new();
+    frame
+        .write_csv(&mut row, "pokemon-auto", "pool", 1)
+        .unwrap();
+    let row = String::from_utf8(row).unwrap();
+    assert_eq!(
+        row,
+        "pokemon-auto,pool,1,7,1234,56,4096,2,3,8,9,10,65536,777\n"
+    );
+    assert_eq!(
+        row.trim_end().split(',').count(),
+        TRACE_HEADER.split(',').count()
+    );
+}

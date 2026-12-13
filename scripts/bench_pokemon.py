@@ -160,14 +160,11 @@ def plot_python():
     return None
 
 
-def run_plot(python, csvs, png, presentation=False, extra=()):
-    command = [python, str(ROOT / 'scripts' / 'plot.py'), '--csv', *[str(path) for path in csvs], '--out', str(png), *extra]
-    if presentation:
-        command.append('--presentation')
-    result = subprocess.run(
-        command,
-        cwd=ROOT, text=True, capture_output=True,
-    )
+def run_plot(python, csvs, out_dir, prefix, extra=()):
+    """Chart CSVs with plot.py: one image per chart, <out_dir>/<prefix>-<chart>.png."""
+    command = [python, str(ROOT / 'scripts' / 'plot.py'), '--csv', *[str(path) for path in csvs],
+               '--out-dir', str(out_dir), '--prefix', prefix, *extra]
+    result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or 'plot.py produced no output'
         raise SystemExit(f'Chart failed. The results CSV is already saved.\n{detail}')
@@ -183,7 +180,7 @@ def write_charts(args, rows, workloads, trace_files, fields, binary):
         raise SystemExit('matplotlib is required to write charts: pip install matplotlib. The results CSV is already saved.')
     multi = len(workloads) > 1
     if multi:
-        run_plot(python, [args.out], args.out.with_suffix('.png'))
+        run_plot(python, [args.out], args.out.parent / 'charts', args.out.stem)
     if not multi and not trace_files[workloads[0][0]]:
         name, workload = workloads[0]
         for allocator in dict.fromkeys(args.allocators):
@@ -201,8 +198,7 @@ def write_charts(args, rows, workloads, trace_files, fields, binary):
         paths = trace_files[name]
         if not paths:
             continue
-        png = args.out.with_name(f'{args.out.stem}-{name}.png') if multi else args.out.with_suffix('.png')
-        run_plot(python, paths, png, presentation=True)
+        run_plot(python, paths, args.out.parent / 'charts', f'{args.out.stem}-{name}' if multi else args.out.stem)
 
 
 if __name__ == '__main__':

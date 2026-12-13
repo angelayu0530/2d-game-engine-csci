@@ -514,6 +514,7 @@ mod tests {
 
     #[test]
     fn player_is_drawn_on_its_tile_and_leaves_the_previous_one() {
+        const HAT: u32 = 0xE0_40_40;
         let mut game = Pokemon::<PoolAllocator>::new(Config {
             burst: 0,
             ..Config::default()
@@ -526,7 +527,6 @@ mod tests {
         };
         renderer.draw(&game, &hud, &mut canvas);
 
-        const HAT: u32 = 0xE0_40_40;
         let hat_at = |col: f32, row: f32| (64.0 + col * 32.0 + 14.0, 4.0 + row * 32.0 + 4.0);
         let (x, y) = hat_at(1.0, 1.0);
         assert_eq!(at(&canvas, x, y), HAT);
@@ -548,7 +548,7 @@ mod tests {
         let word = "x".repeat((LOG_CHARS - 1) / 2);
         log.push(&format!("{word} {word} {word}"));
         let lines: Vec<_> = log.lines().collect();
-        assert_eq!(lines, [format!("{word} {word}"), word.clone()]);
+        assert_eq!(lines, [format!("{word} {word}"), word]);
         assert!(lines.iter().all(|l| l.chars().count() <= LOG_CHARS));
 
         for i in 0..LOG_LINES {

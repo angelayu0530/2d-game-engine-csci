@@ -18,7 +18,7 @@ class TraceTests(unittest.TestCase):
     def test_files_are_trials_not_lines(self):
         series = plot.trace_series([Path('a.csv'), Path('b.csv')], [[row(1000)], [row(3000)]])
         self.assertEqual(len(series), 1)
-        self.assertEqual(series[0]['label'], 'heap')
+        self.assertEqual(series[0]['allocator'], 'heap')
         self.assertEqual(series[0]['trials'], 2)
         self.assertEqual(series[0]['step_us'], [2.0])
 
@@ -58,36 +58,45 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(plot.scale_axis([summary_row('heap', 10, 1, 1)]), (None, None))
 
     def test_pokemon_summary_normalizes_without_mutating_input(self):
-        rows = []
-        for allocator in ('heap', 'pool', 'arena'):
-            for count in (1000, 10000):
-                item = summary_row(allocator, count, 1000000, count * 100)
-                item.update(frames='100', reserved_bytes=str(count * 20), mode='pokemon-auto')
-                rows.append(item)
-        from unittest.mock import patch
-        with patch.object(plot, 'plot') as draw:
-            plot.write_game_summary(rows, Path('unused.png'))
-        kwargs = draw.call_args.kwargs
-        self.assertEqual(kwargs['time_field'], 'fps')
-        self.assertEqual(kwargs['mem_field'], 'rss_per_particle')
-        grouped = draw.call_args.args[2]
-        self.assertEqual(float(grouped[('heap', 1000)][0]['fps']), 100000)
-        self.assertEqual(float(grouped[('heap', 1000)][0]['rss_per_particle']), 100)
+        rows = [dict(summary_row('heap', 1000, 1000000, 100000), frames='100')]
+        normalized = plot.per_frame_rows(rows)
+        self.assertEqual(float(normalized[0]['fps']), 100000)
+        self.assertEqual(float(normalized[0]['rss_per_particle']), 100)
         self.assertNotIn('fps', rows[0])
 
     def test_zero_duration_is_rejected(self):
         rows = [dict(summary_row('heap', n, 0, 100), frames='1') for n in (10, 100)]
         with self.assertRaisesRegex(ValueError, 'positive'):
-            plot.write_game_summary(rows, Path('unused.png'))
+            list(plot.game_summary_charts(rows))
 
-    def test_summary_png_uses_simulation_time(self):
+    def test_summary_writes_one_image_per_chart(self):
         rows = []
         for allocator, sim in (('heap', 500), ('pool', 100), ('arena', 200)):
             for count in (10000, 1000000):
-                rows.append(summary_row(allocator, count, sim * count, count * 30))
-        out = Path(tempfile.mkdtemp()) / 'summary.png'
-        plot.write_game_summary(rows, out)
-        self.assertGreater(out.stat().st_size, 1000)
+                rows.append(dict(summary_row(allocator, count, sim * count, count * 30),
+                                 frames='60', reserved_bytes=str(count * 20), mode='pokemon-auto'))
+        out = Path(tempfile.mkdtemp())
+        names = [plot.save(fig, out, name).name for name, fig in plot.game_summary_charts(rows)]
+        self.assertEqual(names, ['fps.png', 'memory.png'])
+        for name in names:
+            self.assertGreater((out / name).stat().st_size, 1000)
+
+
+def trace_row(allocator, frame, step):
+    return dict(mode='cpu-vs-cpu', allocator=allocator, trial='0', frame=str(frame), step_ns=str(step),
+                live='5', reserved_bytes='100', score_left='0', score_right='0', created='1', retired='1',
+                minor_faults='0', rss_bytes='1000000', draw_ns='10')
+
+
+class FrameMetricTests(unittest.TestCase):
+    def test_one_chart_per_metric(self):
+        tables = [[trace_row(a, f, 1000 * (i + 1)) for f in range(20)] for i, a in enumerate(plot.ALLOCATORS)]
+        traces = plot.trace_series([Path(f'{a}.csv') for a in plot.ALLOCATORS], tables)
+        charts = list(plot.frame_metric_charts(traces))
+        self.assertEqual([name for name, _ in charts], ['fps-pong', 'low-fps-pong', 'reserved-pong', 'rss-pong'])
+        for _, fig in charts:
+            self.assertEqual(len(fig.axes), 1)
+            plot.plt.close(fig)
 
 
 if __name__ == '__main__':
