@@ -56,6 +56,9 @@ pub struct FightConfig {
     /// Target live particle count; embers top the room up to this every step.
     pub particles: usize,
     pub seed: u64,
+    /// Every effect lifetime range is scaled to this percentage. Recordings
+    /// don't store it: like `particles`, it never changes the gameplay.
+    pub life_percent: u32,
 }
 
 impl Default for FightConfig {
@@ -64,6 +67,7 @@ impl Default for FightConfig {
             dt: 1.0 / 60.0,
             particles: 10_000,
             seed: 1,
+            life_percent: 100,
         }
     }
 }
@@ -255,7 +259,7 @@ impl<A: Allocator> Fight<A> {
             status: Status::Fighting,
             rng: cfg.seed,
             events: Vec::new(),
-            effects: Effects::new(cfg.seed),
+            effects: Effects::new(cfg.seed, cfg.life_percent),
             frame: 0,
             victories: 0,
             defeats: 0,

@@ -188,6 +188,23 @@ fn particle_load_never_changes_gameplay() {
 }
 
 #[test]
+fn shorter_lifetimes_churn_more_without_changing_gameplay() {
+    let inputs = scripted(1_500);
+    let with = |life_percent| FightConfig {
+        life_percent,
+        ..cfg(5_000)
+    };
+    let short = run::<ArenaAllocator>(&with(25), &inputs, None);
+    let normal = run::<ArenaAllocator>(&with(100), &inputs, None);
+    let long = run::<ArenaAllocator>(&with(400), &inputs, None);
+    for other in [&short, &long] {
+        assert_eq!(other.game_checksum, normal.game_checksum);
+        assert!(other.peak_live >= 5_000);
+    }
+    assert!(short.created > normal.created && normal.created > long.created);
+}
+
+#[test]
 fn live_particles_never_drop_below_the_target() {
     let target = 5_000;
     let mut fight = Fight::<PoolAllocator>::new(&cfg(target));

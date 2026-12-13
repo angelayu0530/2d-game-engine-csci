@@ -12,6 +12,10 @@
    is repeated --trace-runs times.
 3. Comparison: box plot, memory, page fault, frame-time breakdown, and particle type charts,
    and a winner scorecard, from those traces (see compare.py).
+4. Lifetime sweep (--lifetimes): Pong, Pokemon, and the boss fight at one count with every
+   particle lifetime scaled by each factor, keeping the live count the same, so shorter
+   lifetimes mean more allocation per frame. Traces in results/traces/lifetime/<count>/x<factor>/,
+   charts <count>/lifetime-fps-<game>.png and lifetime-rss-<game>.png.
 """
 
 import argparse
@@ -29,6 +33,8 @@ RELEASE = ROOT / "target" / "release"
 BIN = RELEASE / "game-engine"
 ALLOCATORS = ["heap", "pool", "arena"]
 GAMES = ["basic", "pong", "pokemon", "fight"]
+# Basic particles all live until teardown, so their lifetime changes nothing.
+LIFETIME_GAMES = ["pong", "pokemon", "fight"]
 # `game-engine --particle-type` values, smallest first: 8, 20, 48, and 128 bytes.
 PARTICLE_TYPES = ["spark", "standard", "smoke", "debris"]
 # Particle lifetime in steps for Pong and Pokemon (both binaries' default).
@@ -61,6 +67,10 @@ def main() -> None:
     parser.add_argument("--trace-dir", type=Path, default=ROOT / "results" / "traces")
     parser.add_argument("--trace-runs", type=int, default=3,
                         help="traces: processes per game, allocator, and count (per-frame charts show the first)")
+    parser.add_argument("--lifetimes", type=float, nargs="+", metavar="FACTOR",
+                        help="also sweep particle lifetime: multiples of each game's default, e.g. 0.25 0.5 1 2 4")
+    parser.add_argument("--lifetime-count", type=int,
+                        help="live particle target for the lifetime sweep (default: the largest --counts)")
     parser.add_argument("--no-summary", action="store_true", help="skip the basic-workload summary")
     parser.add_argument("--no-traces", action="store_true", help="skip the per-frame game traces")
     parser.add_argument("--charts", type=Path, default=ROOT / "results" / "charts", help="chart folder")
@@ -70,7 +80,12 @@ def main() -> None:
         parser.error("--frames and --trace-runs must be positive")
     if any(count < 0 for count in args.counts):
         parser.error("--counts must not be negative")
-    if not args.no_traces and "fight" in args.games and not args.fight_replay.is_file():
+    if args.lifetimes and any(factor <= 0 for factor in args.lifetimes):
+        parser.error("--lifetimes must be positive")
+    lifetime_count = args.lifetime_count or max(args.counts)
+    if args.lifetimes and lifetime_count <= 0:
+        parser.error("the lifetime sweep needs a particle count above 0")
+    if (args.lifetimes or not args.no_traces) and "fight" in args.games and not args.fight_replay.is_file():
         parser.error(f"no fight recording at {args.fight_replay}; record one with "
                      "fight-window --record, or drop fight from --games")
     python = None
@@ -105,6 +120,14 @@ def main() -> None:
                 [python, str(ROOT / "scripts" / "compare.py"), "--trace-dir", str(args.trace_dir),
                  "--counts", *[format_count(count) for count in traced],
                  "--out-dir", str(args.charts)],
+                check=True,
+            )
+    if args.lifetimes:
+        folder = run_lifetime_sweep(args, lifetime_count)
+        if python and len(args.allocators) > 1:
+            subprocess.run(
+                [python, str(ROOT / "scripts" / "compare.py"), "--lifetime-dir", str(folder),
+                 "--out-dir", str(args.charts / format_count(lifetime_count))],
                 check=True,
             )
 
@@ -169,9 +192,20 @@ def run_traces(args, count):
     return paths
 
 
-def trace_game(args, count, folder, game):
+def run_lifetime_sweep(args, count):
+    """Trace the games at `count` with every lifetime factor; return the sweep's folder."""
+    root = args.trace_dir / "lifetime" / format_count(count)
+    for factor in sorted(args.lifetimes):
+        folder = root / f"x{factor:g}"
+        folder.mkdir(parents=True, exist_ok=True)
+        for game in (g for g in LIFETIME_GAMES if g in args.games):
+            trace_game(args, count, folder, game, factor)
+    return root
+
+
+def trace_game(args, count, folder, game, lifetime=1.0):
     """Trace one game (with its particle type suffix) on every allocator; return the first
-    run's paths."""
+    run's paths. `lifetime` scales the game's default particle lifetime."""
     # Drop earlier repeats so compare.py never mixes sweeps.
     for allocator in ALLOCATORS:
         for stale in folder.glob(f"{game}-{allocator}-run*.csv"):
@@ -185,9 +219,10 @@ def trace_game(args, count, folder, game):
         for allocator in args.allocators[shift:] + args.allocators[:shift]:
             suffix = f"-run{run + 1}" if run else ""
             path = folder / f"{game}-{allocator}{suffix}.csv"
-            print(f"trace {game:>14} {allocator:>5} count={count} run {run + 1}/{args.trace_runs}",
+            life = "" if lifetime == 1 else f" lifetime x{lifetime:g}"
+            print(f"trace {game:>14} {allocator:>5} count={count}{life} run {run + 1}/{args.trace_runs}",
                   file=sys.stderr)
-            summaries[allocator] = run_one(trace_command(game, allocator, count, args, path),
+            summaries[allocator] = run_one(trace_command(game, allocator, count, args, path, lifetime),
                                            f"{game}, {allocator}, count={count}")
             with path.open(newline="") as f:
                 traces[allocator] = list(csv.DictReader(f))
@@ -200,7 +235,7 @@ def trace_game(args, count, folder, game):
     return paths
 
 
-def trace_command(game, allocator, count, args, trace):
+def trace_command(game, allocator, count, args, trace, lifetime=1.0):
     game, particle = split_trace_name(game)
     common = ["--allocator", allocator, "--particle-type", particle, "--warmups", "0", "--trials", "1",
               "--trace", str(trace)]
@@ -210,17 +245,19 @@ def trace_command(game, allocator, count, args, trace):
     # Games also draw every frame offscreen, as their windows do, so FPS includes drawing.
     if game == "fight":
         return [str(RELEASE / "fight"), "--replay", str(args.fight_replay),
-                "--particles", str(count), "--frames", frames, "--draw", *common]
-    trail, burst = effect_load(game, count)
+                "--particles", str(count), "--life-percent", str(max(1, round(100 * lifetime))),
+                "--frames", frames, "--draw", *common]
+    steps = max(1, round(LIFETIME * lifetime))
+    trail, burst = effect_load(game, count, steps)
     return [str(RELEASE / game), "--frames", frames, "--trail", str(trail), "--burst", str(burst),
-            "--lifetime", str(LIFETIME), "--draw", *common]
+            "--lifetime", str(steps), "--draw", *common]
 
 
-def effect_load(game, count):
+def effect_load(game, count, lifetime=LIFETIME):
     """Trail and burst sizes, in the games' default 2:1 ratio, that keep about `count`
     particles alive. Pong bursts only on bounces and points; Pokemon bursts on nearly
     every turn, so its trail carries two thirds of the load."""
-    per_step = count / LIFETIME
+    per_step = count / lifetime
     trail = per_step if game == "pong" else per_step * 2 / 3
     return round(trail), round(trail / 2)
 

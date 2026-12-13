@@ -11,6 +11,10 @@ For each detail count, one chart per game in <out-dir>/<count>/:
 For every count, in <out-dir>/:
   scorecard-<count>[-<type>]  winning allocator per game and metric, one chart per particle type
 
+With --lifetime-dir (a sweep from bench.py --lifetimes), only these, in <out-dir>:
+  lifetime-fps-<game>  typical FPS against particle lifetime
+  lifetime-rss-<game>  median RSS against particle lifetime
+
 All but the types and scorecard charts use the standard 20 B particle.
 Each file in <trace-dir>/<count>/ named <game>[-<type>]-<allocator>[-run<n>].csv is one run
 (no type suffix for the standard particle). Metrics are computed per run; charts show the
@@ -28,7 +32,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.patches import Patch, Rectangle
 
 from plot import (ALLOCATORS, COLORS, FRAME_BUDGET_MS, GAME_TITLES, LINESTYLES, MARKERS, PARTICLE_BYTES, ROOT,
-                  chart, load_rows, plt, reference_line, save)
+                  chart, style, load_rows, plt, reference_line, save)
 
 DEFAULT_COUNTS = ["0", "10k", "100k", "1M", "5M"]
 BOX_ALPHA = 0.3
@@ -50,6 +54,9 @@ METRICS = [("fps", "Typical FPS", True), ("low_fps", "1% low FPS", True), ("rss_
 # A lead smaller than this over the runner-up is reported as a tie.
 TIE_MARGIN = 0.05
 TIE_COLOR = "#e4e4e4"
+# Default particle lifetime per game, in steps: bench.py's for Pong and Pokemon, and the
+# boss fight's embers, which make up most of its particles.
+DEFAULT_LIFETIMES = {"pong": (45, 45), "pokemon": (45, 45), "fight": (40, 120)}
 
 
 def main() -> None:
@@ -62,7 +69,12 @@ def main() -> None:
                         help="counts that get the per-game charts (default: 1M and larger, else the last count)")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "results" / "charts")
     parser.add_argument("--format", choices=["png", "svg"], default="png")
+    parser.add_argument("--lifetime-dir", type=Path,
+                        help="a lifetime sweep from bench.py --lifetimes; draws only its charts")
     args = parser.parse_args()
+    if args.lifetime_dir:
+        write_lifetime_charts(args)
+        return
     counts = args.counts or [c for c in DEFAULT_COUNTS if (args.trace_dir / c).is_dir()] or DEFAULT_COUNTS
     detail = args.detail or [c for c in counts if c.endswith("M")] or counts[-1:]
     if not set(detail) <= set(counts):
@@ -105,6 +117,84 @@ def main() -> None:
     print_scorecard(data)
 
 
+def write_lifetime_charts(args):
+    try:
+        sweep = load_lifetimes(args.lifetime_dir)
+    except ValueError as error:
+        sys.exit(str(error))
+    count = args.lifetime_dir.name
+    note = run_note(sweep.values())
+    for game in DEFAULT_LIFETIMES:
+        found = {factor: games[game] for factor, games in sweep.items() if game in games}
+        if len(found) < 2:
+            continue
+        for key, name in (("fps", "fps"), ("rss_mb", "rss")):
+            fig = plot_lifetime(game, found, key, count, note)
+            print(f"wrote {save(fig, args.out_dir, f'lifetime-{name}-{game}', args.format)}", file=sys.stderr)
+    print(f"{'factor':<7} {'game':<8} {'allocator':<9} {'typical fps':>11} {'median RSS MB':>14}")
+    for factor, games in sweep.items():
+        for game, allocators in games.items():
+            for allocator, runs in allocators.items():
+                print(f"{factor:<7g} {game:<8} {allocator:<9} {median_of(runs, 'fps'):>11.0f} "
+                      f"{median_of(runs, 'rss_mb'):>14.1f}")
+
+
+def load_lifetimes(folder: Path):
+    """{factor: {game: {allocator: [run metrics]}}} from the x<factor> folders of a sweep."""
+    found = {}
+    for sub in folder.glob("x*"):
+        try:
+            factor = float(sub.name[1:])
+        except ValueError:
+            continue
+        found[factor] = load_count(sub)
+    if len(found) < 2:
+        raise ValueError(f"{folder} needs at least two x<factor> folders; run bench.py --lifetimes")
+    return dict(sorted(found.items()))
+
+
+def lifetime_label(game, factor, mean_live):
+    low, high = (max(1, round(steps * factor)) for steps in DEFAULT_LIFETIMES[game])
+    steps = f"{low}" if low == high else f"{low}–{high}"
+    return f"×{factor:g}\n{steps} {'turns' if game == 'pokemon' else 'steps'}\n{format_live(mean_live)} live"
+
+
+def format_live(n):
+    return f"{n / 1e6:.2g}M" if n >= 1e6 else f"{n / 1e3:.3g}k" if n >= 1e3 else f"{n:.0f}"
+
+
+def plot_lifetime(game, found, key, count, note):
+    """One metric against particle lifetime, one line per allocator. The live particle count
+    stays the same, so shorter lifetimes mean more particles created and freed each frame."""
+    fps = key == "fps"
+    resets = {"pong": "Pong clears its particles on every point",
+              "pokemon": "Pokémon clears its particles after every battle"}
+    caveat = (f" {resets[game]}, so long lifetimes average fewer live (under each lifetime)."
+              if game in resets else "")
+    fig, ax = chart(f"{'Typical FPS' if fps else 'Median Memory'} vs. Particle Lifetime: {TITLES[game]}",
+                    f"{count} target live particles, {note}. Shorter lifetimes create and free more particles "
+                    f"per frame.\n{'Higher' if fps else 'Lower'} is better.{caveat}")
+    factors = list(found)
+    for allocator in ALLOCATORS:
+        ys = [median_of(found[f][allocator], key) for f in factors if allocator in found[f]]
+        if len(ys) != len(factors):
+            continue
+        ax.plot(factors, ys, label=allocator, marker=MARKERS[allocator], markersize=8, linewidth=2,
+                **style(allocator))
+        ax.annotate(f"{ys[-1]:,.0f}", (factors[-1], ys[-1]), xytext=(8, 0), textcoords="offset points",
+                    va="center", fontsize=10, color="0.2")
+    ax.set_xscale("log")
+    mean_live = [statistics.median(r["mean_live"] for runs in found[f].values() for r in runs) for f in factors]
+    ax.set_xticks(factors, [lifetime_label(game, f, live) for f, live in zip(factors, mean_live)])
+    ax.xaxis.set_minor_locator(plt.NullLocator())
+    ax.set_xlim(factors[0] / 1.25, factors[-1] * 1.5)
+    ax.set_xlabel("particle lifetime (× the game's default)")
+    ax.set_ylabel("typical FPS" if fps else "median RSS (MB)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=10)
+    return fig
+
+
 def standard(games):
     """Only the games run with the standard particle."""
     return {game: found for game, found in games.items() if game in BASE_GAMES}
@@ -140,6 +230,7 @@ def run_metrics(rows):
         "reserved_per_particle": max(int(r["reserved_bytes"]) for r in rows) / peak_live if peak_live else math.nan,
         "rss_per_particle": max(int(r["rss_bytes"]) for r in rows) / peak_live if peak_live else math.nan,
         "faults": sum(int(r["minor_faults"]) for r in rows),
+        "mean_live": statistics.fmean(int(r["live"]) for r in rows),
         "frames_ms": frame_ms,
         "fps": 1e3 / statistics.median(frame_ms),
         "low_fps": 1e3 / cuts[989],

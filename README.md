@@ -94,6 +94,26 @@ windowed games always use `standard`. Pokémon saves store effects as standard
 particles, so loading one with another type keeps only position, velocity,
 and lifetime.
 
+### Particle lifetime
+
+`--lifetimes` sweeps how long particles live, as multiples of each game's
+default, while keeping the same target number alive:
+
+```sh
+python3 scripts/bench.py --no-summary --no-traces --counts 1000000 --lifetimes 0.25 0.5 1 2 4
+```
+
+Shorter lifetimes mean more particles created and freed every frame, which is
+where the allocators differ most. Pong and Pokémon take `--lifetime` in steps
+(default 45); the boss fight takes `--life-percent`, which scales all of its
+effect lifetimes (embers live 40–120 steps by default). The basic workload is
+left out, since its particles all live until teardown.
+
+Pong clears its particles on every point and Pokémon after every battle, so
+with long lifetimes they rarely reach the target before being cleared. The
+charts print the actual average live count under each lifetime. The boss fight
+tops up every step, so it holds the target at every lifetime.
+
 ### Zero particles
 
 Count 0 runs Pong, Pokémon, and the boss fight with no particles at all. That
@@ -126,6 +146,10 @@ Comparison charts from `scripts/compare.py`, for counts of 1M and up:
   FPS, 1%-low FPS, and median RSS. A lead under 5% counts as a tie.
 
 These use the standard particle unless the name says otherwise.
+
+A lifetime sweep adds `<count>/lifetime-fps-<game>.png` and
+`lifetime-rss-<game>.png`: typical FPS and median RSS against particle
+lifetime, one line per allocator.
 
 The basic-workload summary adds `bench-runtime-<type>.png` and
 `bench-memory-<type>.png` against object count, and `bench-object-bytes.png`:

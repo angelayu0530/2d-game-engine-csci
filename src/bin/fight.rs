@@ -38,6 +38,13 @@ struct Cli {
         help = "Live particle target to replay at; defaults to the recording's. Gameplay is identical at every target"
     )]
     particles: Option<usize>,
+    #[arg(
+        long,
+        default_value_t = 100,
+        value_parser = clap::value_parser!(u32).range(1..),
+        help = "Scale every particle lifetime to this percentage. Gameplay is identical at every value"
+    )]
+    life_percent: u32,
     #[arg(long, help = "Replay only the first N recorded steps")]
     frames: Option<usize>,
     #[arg(long, default_value_t = 0)]
@@ -80,6 +87,7 @@ fn main() -> io::Result<()> {
 fn bench<A: Allocator>(cli: &Cli, recorded: &Replay) -> io::Result<()> {
     let cfg = FightConfig {
         particles: cli.particles.unwrap_or(recorded.cfg.particles),
+        life_percent: cli.life_percent,
         ..recorded.cfg
     };
     let frames = cli
