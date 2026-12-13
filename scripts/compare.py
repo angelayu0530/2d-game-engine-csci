@@ -180,8 +180,7 @@ def plot_lifetime(game, found, key, count, note):
         ys = [median_of(found[f][allocator], key) for f in factors if allocator in found[f]]
         if len(ys) != len(factors):
             continue
-        ax.plot(factors, ys, label=allocator, marker=MARKERS[allocator], markersize=8, linewidth=2,
-                **style(allocator))
+        ax.plot(factors, ys, label=allocator, linewidth=2.5, **style(allocator))
         ends[allocator] = ys[-1]
     label_line_ends(ax, factors[-1], ends)
     ax.set_xscale("log")

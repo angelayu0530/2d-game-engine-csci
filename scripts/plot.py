@@ -31,7 +31,7 @@ ALLOCATORS = ["heap", "pool", "arena"]
 # Distinct in hue and lightness, so colour-blind readers can tell them apart too.
 COLORS = {"heap": "#e8892e", "pool": "#d7301f", "arena": "#8e1650"}
 MARKERS = {"heap": "o", "pool": "s", "arena": "^"}
-LINESTYLES = {"heap": "solid", "pool": "dashed", "arena": "dashdot"}
+LINESTYLES = {"heap": "solid", "pool": "solid", "arena": "solid"}
 REQUIRED = ("allocator", "count", "total_ns", "peak_rss_bytes")
 TRACE_REQUIRED = ("allocator", "trial", "frame", "step_ns", "live", "reserved_bytes")
 # Per-step allocation churn and process memory; traces from older binaries lack them.
@@ -372,8 +372,7 @@ def scaling_chart(counts, allocators, grouped, field, scale, ylabel, title, subt
         if not xs:
             continue
         label = f"{allocator}  ({ys[-1]:,.0f} {unit} at {top})" if unit else allocator
-        ax.errorbar(xs, ys, yerr=[lows, highs], label=label, marker=MARKERS.get(allocator, "o"),
-                    linewidth=2, capsize=3, markersize=8, **style(allocator))
+        ax.errorbar(xs, ys, yerr=[lows, highs], label=label, linewidth=2, capsize=3, **style(allocator))
     for value, label in lines:
         reference_line(ax, value, label)
     ax.set_xscale("log")
