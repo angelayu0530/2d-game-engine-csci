@@ -175,24 +175,37 @@ def plot_lifetime(game, found, key, count, note):
                     f"{count} target live particles, {note}. Shorter lifetimes create and free more particles "
                     f"per frame.\n{'Higher' if fps else 'Lower'} is better.{caveat}")
     factors = list(found)
+    ends = {}
     for allocator in ALLOCATORS:
         ys = [median_of(found[f][allocator], key) for f in factors if allocator in found[f]]
         if len(ys) != len(factors):
             continue
         ax.plot(factors, ys, label=allocator, marker=MARKERS[allocator], markersize=8, linewidth=2,
                 **style(allocator))
-        ax.annotate(f"{ys[-1]:,.0f}", (factors[-1], ys[-1]), xytext=(8, 0), textcoords="offset points",
-                    va="center", fontsize=10, color="0.2")
+        ends[allocator] = ys[-1]
+    label_line_ends(ax, factors[-1], ends)
     ax.set_xscale("log")
     mean_live = [statistics.median(r["mean_live"] for runs in found[f].values() for r in runs) for f in factors]
     ax.set_xticks(factors, [lifetime_label(game, f, live) for f, live in zip(factors, mean_live)])
     ax.xaxis.set_minor_locator(plt.NullLocator())
-    ax.set_xlim(factors[0] / 1.25, factors[-1] * 1.5)
+    ax.set_xlim(factors[0] / 1.25, factors[-1] * 1.9)
     ax.set_xlabel("particle lifetime (× the game's default)")
     ax.set_ylabel("typical FPS" if fps else "median RSS (MB)")
     ax.grid(True, alpha=0.3)
     ax.legend(fontsize=10)
     return fig
+
+
+def label_line_ends(ax, x, ends):
+    """Value labels at the right end of each line, pushed apart where they would overlap."""
+    low, high = ax.get_ylim()
+    gap = (high - low) * 0.045
+    placed = []
+    for allocator, y in sorted(ends.items(), key=lambda item: item[1]):
+        at = max(y, placed[-1] + gap) if placed else y
+        placed.append(at)
+        ax.annotate(f"{allocator} {y:,.0f}", (x, y), xytext=(x * 1.08, at), textcoords="data",
+                    va="center", fontsize=10, color="0.2")
 
 
 def standard(games):
