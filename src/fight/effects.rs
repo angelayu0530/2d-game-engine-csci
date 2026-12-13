@@ -82,7 +82,8 @@ impl<A: Allocator> Generation<A> {
 ///
 /// Particles spawned during one [`EPOCH`] share a generation with its own
 /// allocator. A generation stops receiving particles when its epoch ends and
-/// is reclaimed once its last particle dies, at most [`MAX_LIFE`] steps later,
+/// is reclaimed once its last particle dies, at most [`MAX_LIFE`] steps later
+/// (scaled by `life_percent`),
 /// so an arena never has to wait for the whole room to go quiet. All three
 /// backends use the same generations.
 pub struct Effects<A: Allocator> {
@@ -91,6 +92,7 @@ pub struct Effects<A: Allocator> {
     epoch_left: u32,
     dead: Vec<usize>,
     live: usize,
+    life_percent: u32,
     next_seed: u64,
     created: u64,
     retired: u64,
@@ -98,13 +100,16 @@ pub struct Effects<A: Allocator> {
 }
 
 impl<A: Allocator> Effects<A> {
-    pub fn new(seed: u64) -> Self {
+    /// `life_percent` scales every lifetime range; 100 keeps them as given.
+    pub fn new(seed: u64, life_percent: u32) -> Self {
+        assert!(life_percent > 0, "life_percent must be positive");
         Self {
             gens: vec![Generation::new()],
             current: 0,
             epoch_left: EPOCH,
             dead: Vec::new(),
             live: 0,
+            life_percent,
             next_seed: splitmix64(seed ^ 0xEFF3_C75E_ED00_0000),
             created: 0,
             retired: 0,
@@ -145,7 +150,7 @@ impl<A: Allocator> Effects<A> {
     }
 
     pub fn push(&mut self, particle: A::Object, kind: Kind) {
-        debug_assert!((1..=MAX_LIFE).contains(&particle.lifetime()));
+        debug_assert!((1..=self.scaled(MAX_LIFE)).contains(&particle.lifetime()));
         let generation = &mut self.gens[self.current];
         let handle = generation.alloc.create(particle);
         generation.sparks.push((handle, kind));
@@ -198,7 +203,7 @@ impl<A: Allocator> Effects<A> {
             let angle = burst.angle + burst.spread * signed_unit(a as u32);
             let speed = slow + (fast - slow) * unit((a >> 32) as u32);
             let vel = [angle.cos() * speed, angle.sin() * speed];
-            let particle = A::Object::emit(burst.origin, vel, life(b, burst.life), b);
+            let particle = A::Object::emit(burst.origin, vel, self.life(b, burst.life), b);
             self.push(particle, burst.kind);
         }
     }
@@ -217,7 +222,7 @@ impl<A: Allocator> Effects<A> {
                 12.0 * signed_unit(b as u32),
                 -10.0 - 30.0 * unit((b >> 32) as u32),
             ];
-            let particle = A::Object::emit(pos, vel, life(splitmix64(b), life_range), b);
+            let particle = A::Object::emit(pos, vel, self.life(splitmix64(b), life_range), b);
             self.push(particle, Kind::Ember);
         }
     }
@@ -233,7 +238,7 @@ impl<A: Allocator> Effects<A> {
                 6.0 * signed_unit(b as u32),
                 -20.0 - 40.0 * unit((b >> 32) as u32),
             ];
-            let particle = A::Object::emit(pos, vel, life(splitmix64(b), [30, 90]), b);
+            let particle = A::Object::emit(pos, vel, self.life(splitmix64(b), [30, 90]), b);
             self.push(particle, Kind::Ember);
         }
     }
@@ -245,6 +250,16 @@ impl<A: Allocator> Effects<A> {
             }
         }
         hash
+    }
+
+    fn scaled(&self, steps: u32) -> u32 {
+        (steps * self.life_percent / 100).max(1)
+    }
+
+    /// A lifetime drawn from `[lo, hi]` after scaling both ends.
+    fn life(&self, bits: u64, [lo, hi]: [u32; 2]) -> u32 {
+        let (lo, hi) = (self.scaled(lo), self.scaled(hi));
+        lo + (bits % u64::from(hi - lo + 1)) as u32
     }
 
     fn random(&mut self) -> [u64; 2] {
@@ -265,8 +280,4 @@ impl<A: Allocator> Drop for Effects<A> {
         }
         self.live = 0;
     }
-}
-
-fn life(bits: u64, [lo, hi]: [u32; 2]) -> u32 {
-    lo + (bits % u64::from(hi - lo + 1)) as u32
 }
