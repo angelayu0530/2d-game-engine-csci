@@ -1,6 +1,6 @@
 # Memory allocation strategies in a 2D game engine
 
-Angela Yu, Tahmid Ahmed
+Angela Yu, Tahmid Ahmed. CSCI final project, Hunter College.
 
 Games create and destroy a lot of short-lived objects every frame: sparks,
 smoke, trails. We built a small 2D engine in Rust to measure how three ways of
@@ -12,22 +12,103 @@ allocating those particles compare:
   freed all at once when nothing in it is alive.
 
 The question: does reusing memory (pool or arena) beat plain `new`/`delete`,
-and how much memory does it cost? We test four workloads at 10K to 5M
-particles: a synthetic benchmark plus three small games we wrote for this
-(Pong, a Pokémon-style adventure, and a boss fight).
+and how much memory does it cost? Allocators are rarely compared on real game
+workloads, so we test four workloads at 10K to 10M particles: a synthetic
+benchmark plus three small games we wrote for this (Pong, a Pokémon-style
+adventure, and a boss fight).
 
-## Quick start
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation and setup](#installation-and-setup)
+- [Quick start](#quick-start)
+- [Key results](#key-results)
+- [How we measure](#how-we-measure)
+- [Charts](#charts)
+- [Playing the games](#playing-the-games)
+- [Reproducing the paper and slides](#reproducing-the-paper-and-slides)
+- [Writing another game](#writing-another-game)
+- [Layout](#layout)
+- [Development](#development)
+- [Troubleshooting](#troubleshooting)
+- [License and credits](#license-and-credits)
+
+## Features
+
+- Three interchangeable allocators (heap, pool, arena) behind one `Allocator`
+  trait, so the only thing that changes between runs is the allocator.
+- Four particle types, from an 8 B spark to a 128 B debris particle, and a
+  sweep over particle lifetime.
+- Four workloads: a controlled basic benchmark, plus Pong, a Pokémon-style
+  adventure, and a boss fight, all playable in a window.
+- Record and replay: play a game once, then replay the exact same inputs
+  headlessly on every allocator, at any particle count. A checksum rejects any
+  run where the allocators disagree.
+- Per-frame traces (update time, draw time, resident memory, page faults) and a
+  chart pipeline that turns them into the figures in our paper and slides.
+- A small software-rendered engine: window and fixed-timestep loop, canvas
+  with rectangles and a bitmap font, and PNG sprite sheets. Another game
+  takes one trait implementation (see [Writing another game](#writing-another-game)).
+
+## Requirements
+
+| What | Version | Used for |
+|---|---|---|
+| Rust (with Cargo) | 1.85 or newer (the crate uses edition 2024) | building everything |
+| Python | 3.9 or newer | the benchmark and chart scripts |
+| matplotlib | any recent version | drawing charts |
+| ffmpeg | any recent version, optional | `fight-window --video` only |
+| A display | optional | the three playable windows (`play`, `pokemon-window`, `fight-window`) |
+
+We developed and ran every result on one machine, an Apple M5 Pro running
+macOS. CI builds and tests on Ubuntu. Memory measurements use the operating
+system's resident-memory and page-fault counters, which both macOS and Linux
+provide. The `--video` option also uses macOS VideoToolbox. Windows is not
+tested.
+
+Rust dependencies (installed by Cargo, nothing to do by hand):
+
+| Crate | Why |
+|---|---|
+| `clap` | command-line parsing |
+| `libc` | reading memory and page-fault counters |
+| `png` | loading sprite sheets |
+| `minifb` | the window, behind the default `window` feature |
+
+## Installation and setup
 
 ```sh
+# 1. Install Rust if you don't have it: https://rustup.rs
+rustup update stable
+
+# 2. Get the code
+git clone https://github.com/angelayu0530/2d-game-engine-csci.git
+cd 2d-game-engine-csci
+
+# 3. Build, and check that everything passes
 cargo build --release
 cargo test
 
+# 4. Python packages, only needed for charts
+python3 -m pip install matplotlib
+```
+
+Always benchmark the release build (`--release`). The debug build is many times
+slower and its numbers mean nothing. `cargo build --no-default-features` builds
+without the window, which drops the three playable binaries and the minifb
+dependency (useful on a machine with no display).
+
+## Quick start
+
+After [setup](#installation-and-setup):
+
+```sh
 # One allocator, one particle count: prints CSV rows
 cargo run --release -- --allocator pool --count 1000000 --trials 10
 cargo run --release -- --allocator pool --particle-type debris --count 1000000
 
 # Everything: every allocator, every game, charts in results/charts/
-python3 -m pip install matplotlib
 python3 scripts/bench.py
 ```
 
@@ -37,6 +118,42 @@ much longer:
 ```sh
 python3 scripts/bench.py --no-summary --counts 10000 100000 1000000 5000000 --trace-runs 5
 ```
+
+## Key results
+
+Median of five runs at 5M live particles, on the machine above. FPS is the
+typical (median) frame rate; memory is the whole process's resident memory.
+
+| Game | FPS heap / pool / arena | Memory heap / pool / arena |
+|---|---|---|
+| Pong | 35 / 35 / 38 | 217 / 136 / 556 MB |
+| Pokémon | 44 / 47 / 51 | 213 / 214 / 538 MB |
+| Boss fight | 12 / 73 / 90 | 486 / 577 / 719 MB |
+
+- **Arena is the fastest allocator in every game.** In the boss fight it
+  reaches 90 FPS against 73 for pool and 12 for heap, and its slowest frames
+  are better too (1%-low 57 FPS against 34 for pool).
+- **Speed costs memory.** In Pong, arena uses about four times pool's memory
+  for three more FPS. In the boss fight, its extra 142 MB over pool buys 17 FPS.
+- **In Pong and Pokémon, drawing takes most of the frame**, and it is the same
+  code for every allocator, so the totals barely move. In the boss fight, heap
+  spends 77 ms per frame (35 updating, 42 drawing) against arena's 12 ms. We
+  think scattered particles make the CPU cache miss, but we did not measure it.
+- **Short lifetimes are expensive for arena.** At a quarter of the default
+  lifetime, arena holds 2.1 GB in Pong and 1.95 GB in Pokémon, while heap and
+  pool stay near 200 MB. The boss fight stays under 750 MB at every lifetime
+  because it frees particles in 16-step generations.
+- **Particle size**: arena stays fastest at every size, but with 128 B debris
+  it uses 3.3 GB in Pong.
+- **With no particles, all three allocators tie**, as expected.
+- **Recommendation**: arena for the boss fight, pool for Pong and Pokémon.
+
+Run-to-run variation is small: typical FPS varies by at most 3.3% across the
+five runs at the default lifetime. Limits: one machine, one thread, fixed-size
+particles, and no direct measurement of cache misses or fragmentation. The
+`results/` folder is gitignored, so the CSVs and charts are not in the
+repository. [Reproducing the paper and slides](#reproducing-the-paper-and-slides)
+rebuilds all of them.
 
 ## How we measure
 
@@ -252,6 +369,30 @@ fn main() -> Result<(), window::Error> {
 only inside `src/window/`, so swapping the window backend doesn't touch game
 code.
 
+## Reproducing the paper and slides
+
+Every number and figure comes from the commands below. You need a release
+build and matplotlib. The first sweep takes a while and the second takes about
+1 to 2 hours; the traces land in `results/traces/` (gitignored).
+
+```sh
+# Lifetime sweep at 5M particles: the cross-game and lifetime charts (paper Figs. 3-9)
+python3 scripts/bench.py --no-summary --no-traces --lifetimes 0.25 0.5 1 2 4 --lifetime-count 5000000 --trace-runs 5
+
+# Zero particles and particle types (paper Figs. 10-14)
+python3 scripts/bench.py --no-summary --counts 0 5000000 --games pong pokemon fight --trace-runs 5
+
+# Charts
+python3 scripts/paper_charts.py      # results/charts/paper/
+python3 scripts/paper_boxplot.py     # results/charts/paper/frame-time-spread.{pdf,png}
+python3 scripts/final_charts.py      # slide-style charts, results/charts/final/
+python3 scripts/deck_extra_charts.py # extra slide charts, results/charts/final/
+python3 scripts/compare.py           # per-game comparison charts and scorecards
+```
+
+Figures 3 to 9 come from the lifetime sweep (`results/traces/lifetime/5M/`) and
+Figures 11 to 14 from the second set of 5M runs (`results/traces/5M/`).
+
 ## Layout
 
 ```
@@ -269,14 +410,59 @@ src/fight/          boss fight: gameplay, effect generations, rendering, replays
 src/main.rs         basic-workload benchmark CLI
 src/bin/            pong, pokemon, fight (headless benchmarks) and play,
                     pokemon-window, fight-window (playable)
-scripts/            bench.py, compare.py, plot.py, and the per-game benchmark scripts
+assets/             sprite sheets for the games
+scripts/            bench.py, compare.py, plot.py, the per-game benchmark scripts,
+                    and the paper and slide chart scripts
 tests/              CLI tests and chart tests
+docs/               handoff notes and the presentation script
+results/            recordings (tracked); traces, CSVs, and charts (generated, gitignored)
+.github/workflows/  CI
 ```
 
-`cargo build --no-default-features` builds without the window, which drops
-the three playable binaries.
+## Development
 
-## Credits
+We worked on short-lived branches and merged each through a pull request into
+`main` (see the commit and pull request history). CI runs on every pull
+request and every push to `main`:
+
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --all-targets --all-features -- -D warnings`
+3. `cargo test --all-targets --all-features`
+4. `python3 -m unittest discover -s tests -p 'test_*.py'` (the chart tests)
+
+Run the same checks before opening a pull request. The Python tests need
+matplotlib.
+
+Who built what: Angela set up the repository, CI, and the initial allocator
+structure, built the Pokémon game (gameplay, saves, replay, window, and
+autoplay) and the headless Pong, and wrote the benchmarking and charting
+pipeline, including the particle lifetime sweep. Tahmid wrote the current
+allocator code, the window and canvas, playable Pong with the computer
+opponent, the boss fight, the particle types, and the changes that make every
+game run under the same benchmark conditions.
+
+## Troubleshooting
+
+- **`edition2024` is not stable / unknown edition**: your Rust is too old. Run
+  `rustup update stable` (1.85 or newer).
+- **The playable binaries are missing, or the window fails to open**: they need
+  the default `window` feature and a display. Over SSH or in CI, use the
+  headless binaries (`pong`, `pokemon`, `fight`) and `--no-default-features`.
+- **`ModuleNotFoundError: matplotlib`**: run `python3 -m pip install matplotlib`.
+- **A script says allocators disagree**: the checksums differ, which means a
+  run was not identical. Don't use those numbers; rerun, and open an issue if
+  it repeats.
+- **Numbers look slow or noisy**: make sure you used `--release`, that nothing
+  else heavy was running, and that you let the machine cool between long runs.
+  Results should be compared on one machine only.
+- **Missing `results/` charts or traces**: they are generated, not committed.
+  Rerun the benchmarks above.
+- **`--video` fails**: it needs `ffmpeg` on your `PATH`, and it uses macOS
+  VideoToolbox, so it works on macOS only.
+
+## License and credits
+
+Released under the MIT license (see [LICENSE](LICENSE)).
 
 Knight, boss, and room sprites are from Kenney's
 [Tiny Dungeon](https://kenney.nl) pack (CC0). The bow and the Pokémon sprites
